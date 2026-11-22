@@ -58,6 +58,9 @@ final class MenuBackdrop {
         apply.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
         canvas.drawBitmap(maskBitmap, 0, 0, apply);
         maskBitmap.recycle();
+        // The blurred cover must not contain the tile: its colour would smear into a halo around the sharp tile. The tile's
+        // area is filled from the band above and below it (the sharp patch goes back over it).
+        removeTile(screen, tile, density);
 
         blurred = new ImageView(context);
         blurred.setImageBitmap(screen);
@@ -74,6 +77,35 @@ final class MenuBackdrop {
             v.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             v.setAlpha(0f);
         }
+    }
+
+    /**
+     * Paints the tile out of the screen copy: every column of the tile's rectangle (grown by a few dp for its glow and
+     * shadow) becomes a straight blend between the pixel just above that rectangle and the one just below it, which is the
+     * dock's band or wallpaper that lies behind the tile. Blurred afterwards, nothing of the tile's colour is left to bleed.
+     */
+    private static void removeTile(Bitmap screen, RectF tile, float density) {
+        int pad = Math.round(5 * density), probe = Math.round(3 * density);
+        int w = screen.getWidth(), h = screen.getHeight();
+        int x0 = Math.max(0, (int) Math.floor(tile.left) - pad), x1 = Math.min(w, (int) Math.ceil(tile.right) + pad);
+        int y0 = Math.max(0, (int) Math.floor(tile.top) - pad), y1 = Math.min(h, (int) Math.ceil(tile.bottom) + pad);
+        int above = y0 - probe, below = y1 + probe;
+        int cols = x1 - x0, rows = y1 - y0;
+        if (cols <= 0 || rows <= 0 || above < 0 || below >= h) return;
+        int[] top = new int[cols], bottom = new int[cols], fill = new int[cols * rows];
+        screen.getPixels(top, 0, cols, x0, above, cols, 1);
+        screen.getPixels(bottom, 0, cols, x0, below, cols, 1);
+        for (int y = 0; y < rows; y++) {
+            float f = (y + 0.5f) / rows;
+            for (int x = 0; x < cols; x++) {
+                int a = top[x], b = bottom[x];
+                int r = Math.round(((a >> 16) & 255) * (1f - f) + ((b >> 16) & 255) * f);
+                int g = Math.round(((a >> 8) & 255) * (1f - f) + ((b >> 8) & 255) * f);
+                int bl = Math.round((a & 255) * (1f - f) + (b & 255) * f);
+                fill[y * cols + x] = 0xFF000000 | (r << 16) | (g << 8) | bl;
+            }
+        }
+        screen.setPixels(fill, 0, cols, x0, y0, cols, rows);
     }
 
     /** Copies the window and prepares the covers. ready gets the pixels behind the menu's rectangle (for its glass) and the

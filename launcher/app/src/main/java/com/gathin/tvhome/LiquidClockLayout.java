@@ -104,7 +104,7 @@ final class LiquidClockLayout extends FrameLayout {
             Config config = Config.load(context);
             opacity = config.dockOpacity;
             light = Config.dockLightGlass(config);   // dock_glass on the "liquid" backdrop: the dock's white band
-            lens = Config.BACKDROP_LIQUID.equals(config.dockBackdrop);   // refraction only with liquid glass
+            lens = Config.isLiquid(config.dockBackdrop);   // refraction only with liquid glass
             backdropName = config.dockBackdrop;
             flat = Config.BACKDROP_COLOR.equals(config.dockBackdrop);   // Monochrome: the dock's flat colour, no glass picture
         } catch (RuntimeException ignored) {
@@ -321,12 +321,14 @@ final class LiquidClockLayout extends FrameLayout {
         RenderEffect effect = blurBase;
         if (lens && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             try {
-                RuntimeShader shader = new RuntimeShader(TextGlassShader.SOURCE);
+                boolean glisse = Config.BACKDROP_GLISSE.equals(Config.lastBackdrop);
+                RuntimeShader shader = new RuntimeShader(glisse ? GlisseShader.TEXT_SOURCE : TextGlassShader.SOURCE);
                 shader.setInputShader("mask", new BitmapShader(maskBitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP));
                 // An edge band of 1dp (the dock uses 2dp), the peak displacement 34dp as at the dock.
                 shader.setFloatUniform("refractionHeight", 1f * density);
                 shader.setFloatUniform("refractionHeightSmall", 0.75f * density);   // the small AM/PM label
                 shader.setFloatUniform("refractionAmount", 34f * density);
+                Config.glisseUniforms(getContext(), shader, true);
                 effect = RenderEffect.createChainEffect(
                         RenderEffect.createRuntimeShaderEffect(shader, "content"), blurBase);
             } catch (Exception | LinkageError e) {

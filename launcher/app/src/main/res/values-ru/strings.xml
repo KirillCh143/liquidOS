@@ -92,6 +92,9 @@
     <string name="dock_backdrop_liquid_desc">Размытие и преломление света по краям, как у жидкого стекла.</string>
     <string name="dock_backdrop_liquid_requires">Требуется Android 13 или новее.</string>
     <string name="dock_backdrop_liquid">Жидкое стекло</string>
+    <string name="dock_backdrop_glisse">Жидкое стекло (экспериментальное)</string>
+    <string name="dock_backdrop_glisse_desc">Края стекла преломляют свет, как настоящее стекло: цветная кайма и светлая кромка. Экспериментальная тема.</string>
+    <string name="dock_backdrop_glisse_requires">Android 12 и выше: край рисуется заранее. Android 13 и выше: рисуется на лету на GPU.</string>
     <string name="wallpaper_label">Обои</string>
     <string name="wallpaper_state">Обои: %1$s</string>
     <string name="wallpaper_none">Нет</string>
@@ -187,7 +190,7 @@
     <string name="dock_opacity_desc">Насколько непрозрачна панель дока. 0% — полностью прозрачная.</string>
     <string name="dock_blur_desc">Насколько сильно размыты обои под доком.</string>
     <string name="wallpapers_github">Загрузить обои с GitHub</string>
-    <string name="wallpapers_github_desc">Добавляет коллекцию обоев из репозитория LiquidTV на GitHub. Уже загруженные обои пропускаются.</string>
+    <string name="wallpapers_github_desc">Добавляет коллекцию обоев из репозитория liquidOS на GitHub. Уже загруженные обои пропускаются.</string>
     <string name="dl_connecting">Подключение\u2026</string>
     <string name="dl_progress">Загрузка %1$d из %2$d: %3$s</string>
     <string name="dl_done">Готово: новых — %1$d, уже было — %2$d</string>
@@ -281,6 +284,16 @@
     <string name="menu_edge_desc">Ширина преломляющего края у меню плитки, быстрой панели и кнопки с часами и аватаром в теме «Жидкое стекло».</string>
     <string name="menu_opacity_label">Непрозрачность подменю</string>
     <string name="menu_opacity_desc">Насколько непрозрачны панели меню: меню плитки, быстрая панель, кнопка с часами и аватаром. 0% — полностью прозрачные.</string>
+    <string name="dock_settings">Настройки дока</string>
+    <string name="menu_settings">Настройки подменю</string>
+    <string name="dispersion_label">Дисперсия дока</string>
+    <string name="dispersion_desc">Насколько сильно край экспериментального стекла на доке раскладывает свет на цвета.</string>
+    <string name="rim_label">Кромка дока</string>
+    <string name="rim_desc">Насколько ярок тонкий блик вдоль края дока.</string>
+    <string name="menu_dispersion_label">Дисперсия подменю</string>
+    <string name="menu_dispersion_desc">Насколько сильно край экспериментального стекла на подменю раскладывает свет на цвета.</string>
+    <string name="menu_rim_label">Кромка подменю</string>
+    <string name="menu_rim_desc">Насколько ярок тонкий блик вдоль края подменю.</string>
     <string name="dock_shift_label">Смещение пикселей дока</string>
     <string name="dock_shift_desc">Насколько сильно тема «Жидкое стекло» смещает пиксели на краю дока.</string>
     <string name="menu_shift_label">Смещение пикселей подменю</string>

@@ -74,6 +74,9 @@
     <string name="dock_backdrop_liquid_desc">Frosted blur plus light that bends along the edges, like liquid glass.</string>
     <string name="dock_backdrop_liquid_requires">Requires Android 13 or newer.</string>
     <string name="dock_backdrop_liquid">Liquid glass</string>
+    <string name="dock_backdrop_glisse">Liquid glass (experimental)</string>
+    <string name="dock_backdrop_glisse_desc">Glass whose edges bend light the way real glass does, with a coloured fringe and a lit rim. Experimental.</string>
+    <string name="dock_backdrop_glisse_requires">Android 12 and newer: the edge is pre-rendered. Android 13 and newer: drawn live by the GPU.</string>
     <string name="wallpaper_label">Wallpaper</string>
     <string name="wallpaper_state">Wallpaper: %1$s</string>
     <string name="wallpaper_none">None</string>
@@ -190,7 +193,7 @@
     <string name="dock_opacity_desc">How opaque the dock panel is. 0% is fully transparent.</string>
     <string name="dock_blur_desc">How strongly the wallpaper behind the dock is blurred.</string>
     <string name="wallpapers_github">Download wallpapers from GitHub</string>
-    <string name="wallpapers_github_desc">Adds the wallpaper collection from the LiquidTV repository on GitHub. Pictures you already have are skipped.</string>
+    <string name="wallpapers_github_desc">Adds the wallpaper collection from the liquidOS repository on GitHub. Pictures you already have are skipped.</string>
     <string name="dl_connecting">Connecting\u2026</string>
     <string name="dl_progress">Downloading %1$d of %2$d: %3$s</string>
     <string name="dl_done">Done: %1$d new, %2$d already there</string>
@@ -283,6 +286,16 @@
     <string name="menu_edge_desc">How wide the refracting edge is on the tile menu, the quick panel and the clock and avatar button, with the Liquid glass theme.</string>
     <string name="menu_opacity_label">Menu opacity</string>
     <string name="menu_opacity_desc">How opaque the panels of the menus are: the tile menu, the quick panel, the clock and avatar button. 0% is fully transparent.</string>
+    <string name="dock_settings">Dock settings</string>
+    <string name="menu_settings">Submenu settings</string>
+    <string name="dispersion_label">Dock dispersion</string>
+    <string name="dispersion_desc">How strongly the edge of the experimental glass on the dock splits light into colours.</string>
+    <string name="rim_label">Dock lit rim</string>
+    <string name="rim_desc">How bright the thin highlight along the edge of the dock is.</string>
+    <string name="menu_dispersion_label">Submenu dispersion</string>
+    <string name="menu_dispersion_desc">How strongly the edge of the experimental glass on the menus splits light into colours.</string>
+    <string name="menu_rim_label">Submenu lit rim</string>
+    <string name="menu_rim_desc">How bright the thin highlight along the edge of the menus is.</string>
     <string name="dock_shift_label">Dock pixel shift</string>
     <string name="dock_shift_desc">How far the Liquid glass theme shifts pixels at the dock\'s edge.</string>
     <string name="menu_shift_label">Menu pixel shift</string>

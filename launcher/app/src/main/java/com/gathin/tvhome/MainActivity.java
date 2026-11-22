@@ -439,7 +439,7 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
         // the theme's background, so launch looks the same.
         getWindow().setBackgroundDrawable(null);
         wallpaperPlayer = new WallpaperPlayer(this, root, cfg);
-        dockBackdropLiquid = Config.BACKDROP_LIQUID.equals(cfg.dockBackdrop);
+        dockBackdropLiquid = Config.isLiquid(cfg.dockBackdrop);
         dockBackdropColor = Config.BACKDROP_COLOR.equals(cfg.dockBackdrop);
         dockBackdropBlur = Config.BACKDROP_BLUR.equals(cfg.dockBackdrop) && wallpaperPlayer.hasDockBlur();
         sky = findViewById(R.id.sky);
@@ -3150,7 +3150,7 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
     }
 
     private PopupWindow glassPopup(View panel, int width) {
-        final PopupWindow popup = new PopupWindow(panel, width, ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        final PopupWindow popup = new TileMenu.MorphPopup(panel, width, ViewGroup.LayoutParams.WRAP_CONTENT, true);
         popup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));   // needed for Back to dismiss
         popup.setOutsideTouchable(true);
         popup.setAnimationStyle(0);
@@ -3602,6 +3602,7 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
         TileMenu menu = new TileMenu(this, dockBackdropColor ? Config.BACKDROP_COLOR
                 : dockBackdropLiquid ? Config.BACKDROP_LIQUID : Config.BACKDROP_BLUR, withGlass);
         PopupWindow popup = glassPopup(menu.panel, (int) (220 * density));
+        menu.bind(popup);
         // The same rows, icons and order as the menu in the apps grid (AppLibraryActivity.onTileLongPress): Rename,
         // Move, Uninstall (red), App info. Every Home tile is a dock tile there, so no Hide row.
         String label = adapter.labelAt(position);
@@ -3626,21 +3627,22 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
         int width = Math.max((int) (220 * density), menu.panel.getMeasuredWidth());
         popup.setWidth(width);
         // Beside the tile, like the apps grid: to its right, or to its left when there is no room. The menu's bottom lines up
-        // with the tile's bottom (the dock is at the bottom of the screen), kept on the screen. Fade only: the glass slice
-        // behind the panel is cut for its final position.
+        // with the tile's bottom (the dock is at the bottom of the screen), kept on the screen. It opens from its
+        // bottom-left corner (TileMenu.open); the glass slice behind the panel is cut for its final position and is uncovered.
         int[] at = new int[2];
         card.getLocationInWindow(at);   // the tile's left and top as drawn (a focused tile is scaled)
         int gap = (int) (12 * density) - 4, margin = (int) (12 * density), height = menu.panel.getMeasuredHeight();
         int right = at[0] + Math.round(card.getWidth() * card.getScaleX()) + gap;
-        int x = right + width <= root.getWidth() - margin ? right : at[0] - gap - width;
+        boolean onLeft = right + width > root.getWidth() - margin;
+        int x = onLeft ? at[0] - gap - width : right;
         x = Math.max(margin, Math.min(x, root.getWidth() - width - margin));
+        menu.setOrigin(onLeft, true);   // level with the tile's bottom: grows from the bottom corner facing the tile
         int tileBottom = at[1] + Math.round(card.getHeight() * card.getScaleY());
         int y = Math.max(margin, Math.min(tileBottom - height, root.getHeight() - height - margin));
         final int showX = x, showY = y;
         Runnable show = () -> {
-            menu.panel.setAlpha(0f);
             popup.showAtLocation(root, Gravity.NO_GRAVITY, showX, showY);
-            menu.panel.animate().alpha(1f).setDuration(reducedMotion ? Motion.REDUCED_MS : 160).start();
+            menu.open(reducedMotion);
             View first = menu.firstRow();
             if (first != null) first.requestFocus();
         };

@@ -69,6 +69,12 @@ final class WallpaperPlayer {
      *  setFloatUniform calls did not reliably reach an already-assigned RenderEffect chain on every device tried,
      *  so the chain is rebuilt and reassigned on every move instead of relying on that alone. */
     private final RenderEffect blurEffectBase;
+    /** Experimental glisse glass on Android 12/12L (no RuntimeShader): the blur layers show a bitmap whose rim was
+     *  refracted on the CPU (GlisseBake) instead of the wallpaper under a RenderEffect. */
+    private final boolean baked;
+    private final java.util.concurrent.ExecutorService bakeThread = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private int dockBakeKey, buttonsBakeKey;
+    private int dockSerial, buttonsSerial;
     private final int backgroundColor;
     private final List<File> files;
     private final long interval;
@@ -137,8 +143,9 @@ final class WallpaperPlayer {
         caption = names.isEmpty() ? null : makeCaption(context, root);
         boolean wantBlur = !Config.BACKDROP_COLOR.equals(config.dockBackdrop) && config.wallpaperEnabled
                 && !files.isEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S;
-        boolean wantLiquid = wantBlur && Config.BACKDROP_LIQUID.equals(config.dockBackdrop)
+        boolean wantLiquid = wantBlur && Config.isLiquid(config.dockBackdrop)
                 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU;
+        baked = wantBlur && Config.BACKDROP_GLISSE.equals(config.dockBackdrop) && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU;
         blurImage = wantBlur ? new ImageView(context) : null;
         buttonsBlurImage = wantBlur ? new ImageView(context) : null;
         RuntimeShader dockShader = null, buttonsShader = null;
@@ -170,6 +177,12 @@ final class WallpaperPlayer {
             buttonsShader = wantLiquid ? newLiquidShader() : null;
             setUpBlurLayer(buttonsBlurImage, blurEffect, buttonsShader, false);
             blurEffectBase = blurEffect;
+            if (baked) {
+                for (ImageView layer : new ImageView[]{blurImage, buttonsBlurImage}) {
+                    layer.setRenderEffect(null);
+                    layer.setScaleType(ImageView.ScaleType.MATRIX);
+                }
+            }
         } else {
             blurEffectBase = null;
         }
@@ -192,7 +205,7 @@ final class WallpaperPlayer {
     private static RuntimeShader newLiquidShader() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null;
         try {
-            return new RuntimeShader(LiquidGlassShader.SOURCE);
+            return new RuntimeShader(Config.lensSource(Config.lastBackdrop));
         } catch (Exception | LinkageError e) {
             Log.w("TvHome.Wallpaper", "liquid glass shader unavailable, falling back to plain blur: " + e);
             return null;
@@ -250,12 +263,54 @@ final class WallpaperPlayer {
         if (blurImage == null) return;
         dockMaskRect.set(left, top, right, bottom);
         dockMaskRadius = radius;
+        if (baked) bake(blurImage, dockMaskRect, radius, dockEdgeDp, dockShiftDp, true);
         if (dockLiquidShader != null) {
-            updateLiquidUniforms(dockLiquidShader, dockMaskRect, radius, dockEdgeDp * density, dockShiftDp * density);
+            updateLiquidUniforms(dockLiquidShader, dockMaskRect, radius, dockEdgeDp * density, dockShiftDp * density, true);
             refreshLiquidEffect(blurImage, dockLiquidShader);
         }
         blurImage.invalidateOutline();
         blurImage.invalidate();
+    }
+
+    private void bakeAll() {
+        dockBakeKey = buttonsBakeKey = 0;
+        if (!dockMaskRect.isEmpty()) bake(blurImage, dockMaskRect, dockMaskRadius, dockEdgeDp, dockShiftDp, true);
+        if (!buttonsMaskRect.isEmpty()) bake(buttonsBlurImage, buttonsMaskRect, buttonsMaskRadius, buttonsEdgeDp, buttonsShiftDp, false);
+    }
+
+    /** The baked glisse glass of one layer: moved with the rect at once, and rendered again (off the UI thread, once
+     *  the rect has been still for a moment) when its size or place, or the wallpaper, changed. */
+    private void bake(ImageView layer, RectF rect, float radius, float edgeDp, float shiftDp, boolean dock) {
+        if (rect.isEmpty()) return;
+        android.graphics.Matrix move = new android.graphics.Matrix();
+        move.setTranslate(Math.round(rect.left), Math.round(rect.top));
+        layer.setImageMatrix(move);
+        final int w = Math.round(rect.width()), h = Math.round(rect.height());
+        final int key = java.util.Arrays.hashCode(new int[]{Math.round(rect.left), Math.round(rect.top), w, h,
+                Math.round(radius), Math.round(edgeDp * 10), Math.round(shiftDp * 10), System.identityHashCode(current),
+                Math.round(Config.glisseDispersion(root.getContext(), dock) * 100), Math.round(Config.glisseRim(root.getContext(), dock) * 100)});
+        if (key == (dock ? dockBakeKey : buttonsBakeKey) && layer.getDrawable() != null) return;
+        final Bitmap wallpaper = current;
+        if (wallpaper == null) return;
+        final float left = rect.left, top = rect.top;
+        final int serial = dock ? ++dockSerial : ++buttonsSerial;
+        layer.postDelayed(() -> {
+            if (serial != (dock ? dockSerial : buttonsSerial)) return;   // a newer move is pending
+            bakeThread.execute(() -> {
+                float sigma = Config.dockBlur(root.getContext()) * density;
+                float dispersion = Config.glisseDispersion(root.getContext(), dock), rim = Config.glisseRim(root.getContext(), dock);
+                float[] map = GlisseBake.mapping(root.getContext(), wallpaper, width, height, left, top);
+                GlisseBake.Soft soft = GlisseBake.soft(wallpaper, sigma, map[3]);
+                Bitmap panel = GlisseBake.bake(soft, map[0], map[1], map[2], w, h, radius, Math.max(edgeDp * density, 1f),
+                        edgeDp > 0f ? shiftDp * density : 0f, dispersion, rim);
+                if (panel == null) return;
+                layer.post(() -> {
+                    if (current != wallpaper) { panel.recycle(); return; }
+                    layer.setImageBitmap(panel);
+                    if (dock) dockBakeKey = key; else buttonsBakeKey = key;
+                });
+            });
+        }, layer.getDrawable() == null ? 0 : 120);
     }
 
     /** Local patch: the top-bar pills' row, as one combined rect — the same idea as setDockMask, for the second
@@ -264,8 +319,9 @@ final class WallpaperPlayer {
         if (buttonsBlurImage == null) return;
         buttonsMaskRect.set(left, top, right, bottom);
         buttonsMaskRadius = radius;
+        if (baked) bake(buttonsBlurImage, buttonsMaskRect, radius, buttonsEdgeDp, buttonsShiftDp, false);
         if (buttonsLiquidShader != null) {
-            updateLiquidUniforms(buttonsLiquidShader, buttonsMaskRect, radius, buttonsEdgeDp * density, buttonsShiftDp * density);
+            updateLiquidUniforms(buttonsLiquidShader, buttonsMaskRect, radius, buttonsEdgeDp * density, buttonsShiftDp * density, false);
             refreshLiquidEffect(buttonsBlurImage, buttonsLiquidShader);
         }
         buttonsBlurImage.invalidateOutline();
@@ -278,7 +334,7 @@ final class WallpaperPlayer {
      *  32f.dp)}), tuned on a real TV; LiquidGlassShader's own easing was flattened too (see circleMap there).
      *  refractionHeight is its own value per layer (setDockMask/setButtonsMask) — the buttons row is a much
      *  smaller shape than the dock, so the same band width read differently on each. */
-    private void updateLiquidUniforms(RuntimeShader shader, RectF rect, float radius, float refractionHeight, float shiftPx) {
+    private void updateLiquidUniforms(RuntimeShader shader, RectF rect, float radius, float refractionHeight, float shiftPx, boolean dock) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return;   // always true here (shader is only ever non-null above it)
         shader.setFloatUniform("rectMin", rect.left, rect.top);
         shader.setFloatUniform("rectMax", rect.right, rect.bottom);
@@ -286,6 +342,7 @@ final class WallpaperPlayer {
         // Edge size 0 turns the refraction off (the shader divides by the height, so keep it above zero).
         shader.setFloatUniform("refractionHeight", Math.max(refractionHeight, 1f));
         shader.setFloatUniform("refractionAmount", refractionHeight > 0f ? shiftPx : 0f);
+        Config.glisseUniforms(root.getContext(), shader, dock);
     }
 
     /** Local patch: rebuilds the lens-chained-on-blur RenderEffect from blurEffectBase and reassigns it, so the
@@ -486,14 +543,16 @@ final class WallpaperPlayer {
         root.setBackground(null);
         if (old != null && old != bitmap && image.getDrawable() != null) {
             fade(image, old, bitmap);
-            if (blurImage != null) fade(blurImage, old, bitmap);
-            if (buttonsBlurImage != null) fade(buttonsBlurImage, old, bitmap);
+            if (blurImage != null && !baked) fade(blurImage, old, bitmap);
+            if (buttonsBlurImage != null && !baked) fade(buttonsBlurImage, old, bitmap);
+            if (baked) bakeAll();
             image.postDelayed(old::recycle, FADE_MS + 400);
             return;
         }
         image.setImageBitmap(bitmap);
-        if (blurImage != null) blurImage.setImageBitmap(bitmap);
-        if (buttonsBlurImage != null) buttonsBlurImage.setImageBitmap(bitmap);
+        if (blurImage != null && !baked) blurImage.setImageBitmap(bitmap);
+        if (buttonsBlurImage != null && !baked) buttonsBlurImage.setImageBitmap(bitmap);
+        if (baked) bakeAll();
         if (old != null && old != bitmap) image.postDelayed(old::recycle, 500);
     }
 

@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /** Local patch: copies the wallpaper collection of a GitHub repository (wallpapers/ and its sub-folders) into the
  *  launcher's flat wallpapers folder. Pictures already there with the same size are skipped. */
 final class WallpaperDownloader {
-    static final String REPO = "KirillCh143/LiquidTV", BRANCH = "main";
+    static final String REPO = "KirillCh143/liquidOS", BRANCH = "main";
 
     interface Listener {
         void onProgress(int done, int total, String name);

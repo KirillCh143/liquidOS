@@ -52,9 +52,9 @@ final class Config {
     static boolean tileOutline(Context context) {
         return context.getSharedPreferences(SETTINGS_NAME, Context.MODE_PRIVATE).getBoolean(TILE_OUTLINE_KEY, true);
     }
-    /** App tile corner radius in px (local patch): MIN_TILE_RADIUS..MAX_TILE_RADIUS (10 to 40), default 36. */
+    /** App tile corner radius in px (local patch): MIN_TILE_RADIUS..MAX_TILE_RADIUS (20 to 50), default 36. */
     static final String TILE_RADIUS_KEY = "tile_radius";
-    static final int MIN_TILE_RADIUS = 10, MAX_TILE_RADIUS = 40;
+    static final int MIN_TILE_RADIUS = 20, MAX_TILE_RADIUS = 50;
     /** Colour scheme (local patch): SCHEME_LIGHT (the default look), SCHEME_DARK (black washes) or SCHEME_MIXED,
      *  where each part of the launcher takes its own scheme. */
     static final String SCHEME_KEY = "color_scheme";
@@ -102,6 +102,11 @@ final class Config {
     static final String DOCK_SHIFT_KEY = "dock_liquid_shift", MENU_SHIFT_KEY = "menu_liquid_shift";
     /** The opacity of the menus' panels (tile menu, quick panel tiles, the clock and avatar button), apart from the dock's. */
     static final String MENU_OPACITY_KEY = "menu_opacity";
+    /** Experimental glisse glass: colour dispersion at the edge and the strength of its lit rim, percent (0 to 100). */
+    static final String DISPERSION_KEY = "glisse_dispersion", RIM_KEY = "glisse_rim";
+    /** The same two for the menus (tile menu, quick panel, the clock and avatar button); the first pair is the dock's. */
+    static final String MENU_DISPERSION_KEY = "menu_glisse_dispersion", MENU_RIM_KEY = "menu_glisse_rim";
+    static final int DEFAULT_DISPERSION = 70, DEFAULT_RIM = 60;
     static final int DEFAULT_SHIFT_DP = 35, MIN_SHIFT_DP = 5, MAX_SHIFT_DP = 100;
     static final int DEFAULT_EDGE_HALF_DP = 4, MIN_EDGE_HALF_DP = 2, MAX_EDGE_HALF_DP = 20;
 
@@ -295,7 +300,20 @@ final class Config {
 
     static final String GLOW_RADIAL = "radial", GLOW_HORIZON = "horizon";
     static final String GLASS_DEFAULT = "glass", GLASS_RIM = "rim", GLASS_HALO = "halo";
-    static final String BACKDROP_COLOR = "color", BACKDROP_BLUR = "blur", BACKDROP_LIQUID = "liquid";
+    static final String BACKDROP_COLOR = "color", BACKDROP_BLUR = "blur", BACKDROP_LIQUID = "liquid", BACKDROP_GLISSE = "glisse";
+
+    /** Whether a backdrop draws refracting glass: Liquid glass, or the experimental glisse-style one. */
+    static boolean isLiquid(String backdrop) {
+        return BACKDROP_LIQUID.equals(backdrop) || BACKDROP_GLISSE.equals(backdrop);
+    }
+
+    /** The AGSL source for a backdrop's edge refraction (API 33+). */
+    static String lensSource(String backdrop) {
+        return BACKDROP_GLISSE.equals(backdrop) ? GlisseShader.SOURCE : LiquidGlassShader.SOURCE;
+    }
+
+    /** The backdrop chosen as of the last Config load, for drawing code that has no Config in hand. */
+    static volatile String lastBackdrop = BACKDROP_BLUR;
     /** Show each rotating wallpaper's name from wallpapers/captions.txt (config.xml / theme wallpaper_captions). */
     final boolean wallpaperCaptions;
     /** Answer VIEW_INPUTS with the Inputs menu (handle_view_inputs); see InputsRequestActivity. */
@@ -409,6 +427,7 @@ final class Config {
         this.homeIdleClockMinutes = homeIdleClockMinutes;
         this.dockGlass = dockGlass;
         this.dockBackdrop = dockBackdrop(dockBackdrop);
+        lastBackdrop = this.dockBackdrop;
         this.dockEvenPadding = dockEvenPadding;
         this.cinematicDots = cinematicDots;
         this.cinematicWhiteFocus = cinematicWhiteFocus;
@@ -443,6 +462,7 @@ final class Config {
         if (value == null) return BACKDROP_BLUR;
         String v = value.trim();
         if (BACKDROP_COLOR.equalsIgnoreCase(v)) return BACKDROP_COLOR;
+        if (BACKDROP_GLISSE.equalsIgnoreCase(v)) return BACKDROP_GLISSE;
         return BACKDROP_LIQUID.equalsIgnoreCase(v) ? BACKDROP_LIQUID : BACKDROP_BLUR;
     }
 
@@ -810,11 +830,11 @@ final class Config {
             SharedPreferences.Editor editor = choices.edit();
             if (!"absent".equals(token)) editor.remove("columns").remove("animations")
                     .remove(WALLPAPER_CHOICE_KEY)
-                    .remove(DOCK_OPACITY_KEY).remove(DOCK_BACKDROP_KEY).remove(DOCK_BLUR_KEY).remove(DOCK_EDGE_KEY).remove(MENU_EDGE_KEY).remove(DOCK_SHIFT_KEY).remove(MENU_SHIFT_KEY).remove(MENU_OPACITY_KEY).remove(TILE_OUTLINE_KEY);
+                    .remove(DOCK_OPACITY_KEY).remove(DOCK_BACKDROP_KEY).remove(DOCK_BLUR_KEY).remove(DOCK_EDGE_KEY).remove(MENU_EDGE_KEY).remove(DOCK_SHIFT_KEY).remove(MENU_SHIFT_KEY).remove(DISPERSION_KEY).remove(RIM_KEY).remove(MENU_DISPERSION_KEY).remove(MENU_RIM_KEY).remove(MENU_OPACITY_KEY).remove(TILE_OUTLINE_KEY);
             editor.putString(THEME_SIGNATURE_KEY, signature).commit();
         } else if (!seen.equals(signature)) {
             choices.edit().remove("columns").remove("animations")
-                    .remove(WALLPAPER_CHOICE_KEY).remove(DOCK_OPACITY_KEY).remove(DOCK_BACKDROP_KEY).remove(DOCK_BLUR_KEY).remove(DOCK_EDGE_KEY).remove(MENU_EDGE_KEY).remove(DOCK_SHIFT_KEY).remove(MENU_SHIFT_KEY).remove(MENU_OPACITY_KEY).remove(TILE_OUTLINE_KEY)
+                    .remove(WALLPAPER_CHOICE_KEY).remove(DOCK_OPACITY_KEY).remove(DOCK_BACKDROP_KEY).remove(DOCK_BLUR_KEY).remove(DOCK_EDGE_KEY).remove(MENU_EDGE_KEY).remove(DOCK_SHIFT_KEY).remove(MENU_SHIFT_KEY).remove(DISPERSION_KEY).remove(RIM_KEY).remove(MENU_DISPERSION_KEY).remove(MENU_RIM_KEY).remove(MENU_OPACITY_KEY).remove(TILE_OUTLINE_KEY)
                     .putString(THEME_SIGNATURE_KEY, signature).commit();
         }
     }
@@ -827,6 +847,25 @@ final class Config {
     private static int shift(Context c, String key, int fallback) {
         int saved = c.getSharedPreferences(SETTINGS_NAME, Context.MODE_PRIVATE).getInt(key, fallback);
         return Math.max(MIN_SHIFT_DP, Math.min(MAX_SHIFT_DP, saved));
+    }
+
+    /** Colour dispersion 0 to 1: the dock's (and the clock digits'), or the menus'. */
+    static float glisseDispersion(Context c, boolean dock) {
+        return Math.max(0, Math.min(100, c.getSharedPreferences(SETTINGS_NAME, Context.MODE_PRIVATE)
+                .getInt(dock ? DISPERSION_KEY : MENU_DISPERSION_KEY, DEFAULT_DISPERSION))) / 100f;
+    }
+
+    /** Lit rim strength 0 to 1: the dock's (and the clock digits'), or the menus'. */
+    static float glisseRim(Context c, boolean dock) {
+        return Math.max(0, Math.min(100, c.getSharedPreferences(SETTINGS_NAME, Context.MODE_PRIVATE)
+                .getInt(dock ? RIM_KEY : MENU_RIM_KEY, DEFAULT_RIM))) / 100f;
+    }
+
+    /** Sets the glisse shader's two extra uniforms; a no-op for any other lens. */
+    static void glisseUniforms(Context c, android.graphics.RuntimeShader shader, boolean dock) {
+        if (!BACKDROP_GLISSE.equals(lastBackdrop) || android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) return;
+        shader.setFloatUniform("dispersion", glisseDispersion(c, dock));
+        shader.setFloatUniform("rimStrength", glisseRim(c, dock));
     }
 
     /** The dock's Liquid glass pixel shift in dp; fallback when none is saved. */

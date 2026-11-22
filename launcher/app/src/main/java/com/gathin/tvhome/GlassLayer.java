@@ -57,10 +57,38 @@ final class GlassLayer {
         glassView.setScaleType(ImageView.ScaleType.MATRIX);
         glassView.setImageMatrix(matrix);
         glassView.setImageDrawable(drawable);
+        if (bakedGlisse(liquid) && width > 0 && height > 0) {
+            // Android 12/12L: no RuntimeShader, so the refracted rim is rendered on the CPU (GlisseBake).
+            float[] map = GlisseBake.mapping(ctx, bitmap, screenW, screenH, tileX, tileY);
+            Bitmap panel = GlisseBake.bake(GlisseBake.soft(bitmap, Config.dockBlur(ctx) * density, map[3]),
+                    map[0], map[1], map[2], Math.round(width), Math.round(height), radius, Math.max(edgeDp, 0.5f) * density,
+                    edgeDp > 0f ? Config.menuShiftDp(ctx) * density : 0f, Config.glisseDispersion(ctx, false), Config.glisseRim(ctx, false));
+            if (panel != null) {
+                glassView.setScaleType(ImageView.ScaleType.FIT_XY);
+                glassView.setImageBitmap(panel);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) glassView.setRenderEffect(null);
+                clip(glassView, radius);
+                return;
+            }
+        }
         RenderEffect effect = effect(ctx, width, height, radius, liquid, edgeDp);
         glassView.setRenderEffect(effect);
         glassView.setClipToOutline(true);
         glassView.setOutlineProvider(new ViewOutlineProvider() {
+            @Override public void getOutline(View v, Outline outline) {
+                outline.setRoundRect(0, 0, v.getWidth(), v.getHeight(), radius);
+            }
+        });
+    }
+
+    /** The experimental glisse glass below Android 13: the rim is baked on the CPU instead of a RuntimeShader. */
+    private static boolean bakedGlisse(boolean liquid) {
+        return liquid && Config.BACKDROP_GLISSE.equals(Config.lastBackdrop) && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU;
+    }
+
+    private static void clip(ImageView view, float radius) {
+        view.setClipToOutline(true);
+        view.setOutlineProvider(new ViewOutlineProvider() {
             @Override public void getOutline(View v, Outline outline) {
                 outline.setRoundRect(0, 0, v.getWidth(), v.getHeight(), radius);
             }
@@ -85,12 +113,13 @@ final class GlassLayer {
                 : vibrancyEffect;
         if (liquid && edgeDp > 0f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             try {
-                RuntimeShader shader = new RuntimeShader(LiquidGlassShader.SOURCE);
+                RuntimeShader shader = new RuntimeShader(Config.lensSource(Config.lastBackdrop));
                 shader.setFloatUniform("rectMin", 0f, 0f);
                 shader.setFloatUniform("rectMax", width, height);
                 shader.setFloatUniform("cornerRadius", radius);
                 shader.setFloatUniform("refractionHeight", edgeDp * ctx.getResources().getDisplayMetrics().density);
                 shader.setFloatUniform("refractionAmount", Config.menuShiftDp(ctx) * ctx.getResources().getDisplayMetrics().density);
+                Config.glisseUniforms(ctx, shader, false);
                 effect = RenderEffect.createChainEffect(RenderEffect.createRuntimeShaderEffect(shader, "content"), effect);
             } catch (Exception | LinkageError e) {
                 android.util.Log.w("GlassLayer", "the liquid-glass shader is not available: " + e);   // blur only
@@ -119,6 +148,20 @@ final class GlassLayer {
     /** glassView shows the captured pixels as they are, blurred (and refracted with Liquid glass). */
     static void applyBehind(Context ctx, ImageView glassView, Bitmap behind, float radius, boolean liquid, float edgeDp) {
         if (glassView == null || behind == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return;
+        if (bakedGlisse(liquid)) {
+            Bitmap panel = GlisseBake.bake(GlisseBake.soft(behind, Config.dockBlur(ctx) * ctx.getResources().getDisplayMetrics().density, 1f),
+                    0f, 0f, 1f, behind.getWidth(), behind.getHeight(), radius,
+                    Math.max(edgeDp, 0.5f) * ctx.getResources().getDisplayMetrics().density,
+                    edgeDp > 0f ? Config.menuShiftDp(ctx) * ctx.getResources().getDisplayMetrics().density : 0f,
+                    Config.glisseDispersion(ctx, false), Config.glisseRim(ctx, false));
+            if (panel != null) {
+                glassView.setScaleType(ImageView.ScaleType.FIT_XY);
+                glassView.setImageBitmap(panel);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) glassView.setRenderEffect(null);
+                clip(glassView, radius);
+                return;
+            }
+        }
         glassView.setScaleType(ImageView.ScaleType.FIT_XY);
         glassView.setImageBitmap(behind);
         glassView.setRenderEffect(effect(ctx, behind.getWidth(), behind.getHeight(), radius, liquid, edgeDp));

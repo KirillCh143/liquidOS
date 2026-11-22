@@ -11,8 +11,8 @@ android {
         applicationId providers.gradleProperty('launcherApplicationId').getOrElse('com.liquidos.tv')
         minSdk 26
         targetSdk 34
-        versionCode 14
-        versionName 'Beta 0.9.14'
+        versionCode 15
+        versionName 'Beta 0.9.15'
     }
 
     // Public releases: `./gradlew assembleRelease -PreleaseSigning` signs with the release key described in

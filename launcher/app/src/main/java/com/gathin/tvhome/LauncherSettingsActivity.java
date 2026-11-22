@@ -25,12 +25,12 @@ import java.util.Map;
 /** Remote-friendly settings owned by the launcher; system settings stay one row away. */
 public final class LauncherSettingsActivity extends UiActivity {
     private SharedPreferences choices;
-    private TextView colorSchemeChoice, tileRadiusChoice, columnsChoice, dockOpacityChoice, dockBlurChoice, dockEdgeChoice, menuEdgeChoice, menuOpacityChoice, dockShiftChoice, menuShiftChoice;
+    private TextView colorSchemeChoice, tileRadiusChoice, columnsChoice, dockOpacityChoice, dockBlurChoice, dockEdgeChoice, menuEdgeChoice, menuOpacityChoice, dockShiftChoice, menuShiftChoice, dispersionChoice, rimChoice, menuDispersionChoice, menuRimChoice;
     /** 0 to 100 in steps of 10. */
     private static final int[] DOCK_OPACITIES = {0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100};
     /** The Gaussian blur's sigma (dp), 0 to 20 in steps of 1. */
     private int dockBlur;
-    private static final String[] BACKDROPS = {Config.BACKDROP_COLOR, Config.BACKDROP_BLUR, Config.BACKDROP_LIQUID};
+    private static final String[] BACKDROPS = {Config.BACKDROP_COLOR, Config.BACKDROP_BLUR, Config.BACKDROP_LIQUID, Config.BACKDROP_GLISSE};
     private TextView dockBackdropChoice;
     private final TextView[] backdropChoices = new TextView[BACKDROPS.length];
     /** The backdrop rows' names without the "(Android N and up)" note, for the value shown on the Dock row. */
@@ -148,6 +148,31 @@ public final class LauncherSettingsActivity extends UiActivity {
                     choices.edit().putInt(Config.MENU_SHIFT_KEY, (i + 1) * 5).apply();
                     changed();
                 }, i -> (i + 1) * 5 + " dp"));
+        // Experimental glass only: colour dispersion and the lit rim, 0 to 100 % in steps of 10; the dock's own and the menus' own.
+        dispersionChoice = findViewById(R.id.dispersionChoice);
+        dispersionChoice.setOnClickListener(v -> openSub(dispersionChoice, R.string.dispersion_label, R.string.dispersion_desc, 0,
+                11, Math.round(Config.glisseDispersion(this, true) * 10), i -> {
+                    choices.edit().putInt(Config.DISPERSION_KEY, i * 10).apply();
+                    changed();
+                }, i -> i * 10 + "%"));
+        rimChoice = findViewById(R.id.rimChoice);
+        rimChoice.setOnClickListener(v -> openSub(rimChoice, R.string.rim_label, R.string.rim_desc, 0,
+                11, Math.round(Config.glisseRim(this, true) * 10), i -> {
+                    choices.edit().putInt(Config.RIM_KEY, i * 10).apply();
+                    changed();
+                }, i -> i * 10 + "%"));
+        menuDispersionChoice = findViewById(R.id.menuDispersionChoice);
+        menuDispersionChoice.setOnClickListener(v -> openSub(menuDispersionChoice, R.string.menu_dispersion_label, R.string.menu_dispersion_desc, 0,
+                11, Math.round(Config.glisseDispersion(this, false) * 10), i -> {
+                    choices.edit().putInt(Config.MENU_DISPERSION_KEY, i * 10).apply();
+                    changed();
+                }, i -> i * 10 + "%"));
+        menuRimChoice = findViewById(R.id.menuRimChoice);
+        menuRimChoice.setOnClickListener(v -> openSub(menuRimChoice, R.string.menu_rim_label, R.string.menu_rim_desc, 0,
+                11, Math.round(Config.glisseRim(this, false) * 10), i -> {
+                    choices.edit().putInt(Config.MENU_RIM_KEY, i * 10).apply();
+                    changed();
+                }, i -> i * 10 + "%"));
         dockBlurChoice = findViewById(R.id.dockBlurChoice);
         dockBlurChoice.setOnClickListener(v -> openSub(dockBlurChoice, R.string.dock_blur_label, R.string.dock_blur_desc, 0,
                 Config.MAX_DOCK_BLUR + 1, dockBlur, i -> {
@@ -172,7 +197,7 @@ public final class LauncherSettingsActivity extends UiActivity {
         findViewById(R.id.subBack).setOnClickListener(v -> closeSub());
         githubWallpapersChoice = findViewById(R.id.githubWallpapersChoice);
         githubWallpapersChoice.setOnClickListener(v -> openDownload(githubWallpapersChoice));
-        int[] backdropIds = {R.id.backdropColor, R.id.backdropBlur, R.id.backdropLiquid};
+        int[] backdropIds = {R.id.backdropColor, R.id.backdropBlur, R.id.backdropLiquid, R.id.backdropGlisse};
         for (int i = 0; i < backdropIds.length; i++) {
             final String value = BACKDROPS[i];
             backdropChoices[i] = findViewById(backdropIds[i]);
@@ -198,6 +223,8 @@ public final class LauncherSettingsActivity extends UiActivity {
                 android.os.Build.VERSION_CODES.S);
         describeBackdrop(backdropChoices[2], R.id.backdropLiquidHint, R.string.dock_backdrop_liquid_desc, R.string.dock_backdrop_liquid_requires,
                 android.os.Build.VERSION_CODES.TIRAMISU);
+        describeBackdrop(backdropChoices[3], R.id.backdropGlisseHint, R.string.dock_backdrop_glisse_desc, R.string.dock_backdrop_glisse_requires,
+                android.os.Build.VERSION_CODES.S);
         findViewById(R.id.slideshowThird).setOnClickListener(v -> setColorScheme(Config.SCHEME_MIXED));
         int[] partRows = {R.id.schemeMenuRow, R.id.schemeDockRow, R.id.schemeGridRow, R.id.schemeSubRow, R.id.schemeContextRow};
         for (int i = 0; i < partRows.length; i++) {
@@ -700,7 +727,8 @@ public final class LauncherSettingsActivity extends UiActivity {
 
     private boolean inThemePage(View row) {
         for (int id : new int[]{R.id.dockOpacityChoice, R.id.menuOpacityChoice, R.id.dockBlurChoice, R.id.dockEdgeChoice,
-                R.id.menuEdgeChoice, R.id.dockShiftChoice, R.id.menuShiftChoice}) {
+                R.id.menuEdgeChoice, R.id.dockShiftChoice, R.id.menuShiftChoice, R.id.dispersionChoice, R.id.rimChoice,
+                R.id.menuDispersionChoice, R.id.menuRimChoice}) {
             if (row == findViewById(id)) return true;
         }
         return false;
@@ -1577,14 +1605,24 @@ public final class LauncherSettingsActivity extends UiActivity {
         dockOpacityChoice.setText(getString(R.string.dock_opacity_label) + ": " + dockOpacity + "%");
         menuOpacityChoice.setText(getString(R.string.menu_opacity_label) + ": " + menuOpacity + "%");
         dockBlurChoice.setText(getString(R.string.dock_blur_label) + ": " + dockBlur);
-        boolean liquidTheme = Config.BACKDROP_LIQUID.equals(dockBackdrop) && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU;
+        boolean liquidTheme = Config.isLiquid(dockBackdrop) && android.os.Build.VERSION.SDK_INT >= (Config.BACKDROP_GLISSE.equals(dockBackdrop) ? android.os.Build.VERSION_CODES.S : android.os.Build.VERSION_CODES.TIRAMISU);
         // Theme settings: transparency for every theme, blur with Frosted ice and Liquid glass, the glass effect with Liquid glass only.
         boolean blurTheme = !Config.BACKDROP_COLOR.equals(dockBackdrop);
         findViewById(R.id.themeSectionBlur).setVisibility(blurTheme ? View.VISIBLE : View.GONE);
         dockBlurChoice.setVisibility(blurTheme ? View.VISIBLE : View.GONE);
-        findViewById(R.id.themeSectionGlass).setVisibility(liquidTheme ? View.VISIBLE : View.GONE);
+        findViewById(R.id.themeSectionDock).setVisibility(liquidTheme ? View.VISIBLE : View.GONE);
+        findViewById(R.id.themeSectionMenu).setVisibility(liquidTheme ? View.VISIBLE : View.GONE);
         dockShiftChoice.setVisibility(liquidTheme ? View.VISIBLE : View.GONE);
         menuShiftChoice.setVisibility(liquidTheme ? View.VISIBLE : View.GONE);
+        boolean glisseTheme = liquidTheme && Config.BACKDROP_GLISSE.equals(dockBackdrop);
+        dispersionChoice.setVisibility(glisseTheme ? View.VISIBLE : View.GONE);
+        rimChoice.setVisibility(glisseTheme ? View.VISIBLE : View.GONE);
+        menuDispersionChoice.setVisibility(glisseTheme ? View.VISIBLE : View.GONE);
+        menuRimChoice.setVisibility(glisseTheme ? View.VISIBLE : View.GONE);
+        dispersionChoice.setText(getString(R.string.dispersion_label) + ": " + Math.round(Config.glisseDispersion(this, true) * 100) + "%");
+        rimChoice.setText(getString(R.string.rim_label) + ": " + Math.round(Config.glisseRim(this, true) * 100) + "%");
+        menuDispersionChoice.setText(getString(R.string.menu_dispersion_label) + ": " + Math.round(Config.glisseDispersion(this, false) * 100) + "%");
+        menuRimChoice.setText(getString(R.string.menu_rim_label) + ": " + Math.round(Config.glisseRim(this, false) * 100) + "%");
         dockShiftChoice.setText(getString(R.string.dock_shift_label) + ": " + Config.dockShiftDp(this) + " dp");
         menuShiftChoice.setText(getString(R.string.menu_shift_label) + ": " + Config.menuShiftDp(this) + " dp");
         dockEdgeChoice.setVisibility(liquidTheme ? View.VISIBLE : View.GONE);

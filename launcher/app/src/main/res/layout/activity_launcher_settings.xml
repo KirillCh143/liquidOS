@@ -355,16 +355,10 @@
                 style="@style/SettingsRow"
                 android:layout_marginBottom="5dp" />
 
-            <TextView android:id="@+id/themeSectionGlass" style="@style/SettingsSection" android:text="@string/theme_section_glass" />
+            <TextView android:id="@+id/themeSectionDock" style="@style/SettingsSection" android:text="@string/dock_settings" />
 
             <com.gathin.tvhome.SettingsValueRow
                 android:id="@+id/dockEdgeChoice"
-                style="@style/SettingsRow"
-                android:layout_marginBottom="5dp"
-                android:visibility="gone" />
-
-            <com.gathin.tvhome.SettingsValueRow
-                android:id="@+id/menuEdgeChoice"
                 style="@style/SettingsRow"
                 android:layout_marginBottom="5dp"
                 android:visibility="gone" />
@@ -376,13 +370,54 @@
                 android:visibility="gone" />
 
             <com.gathin.tvhome.SettingsValueRow
+                android:id="@+id/dispersionChoice"
+                style="@style/SettingsRow"
+                android:layout_marginBottom="5dp"
+                android:visibility="gone" />
+
+            <com.gathin.tvhome.SettingsValueRow
+                android:id="@+id/rimChoice"
+                style="@style/SettingsRow"
+                android:layout_marginBottom="5dp"
+                android:visibility="gone" />
+
+            <TextView android:id="@+id/themeSectionMenu" style="@style/SettingsSection" android:text="@string/menu_settings" />
+
+            <com.gathin.tvhome.SettingsValueRow
+                android:id="@+id/menuEdgeChoice"
+                style="@style/SettingsRow"
+                android:layout_marginBottom="5dp"
+                android:visibility="gone" />
+
+            <com.gathin.tvhome.SettingsValueRow
                 android:id="@+id/menuShiftChoice"
                 style="@style/SettingsRow"
                 android:layout_marginBottom="5dp"
                 android:visibility="gone" />
 
+            <com.gathin.tvhome.SettingsValueRow
+                android:id="@+id/menuDispersionChoice"
+                style="@style/SettingsRow"
+                android:layout_marginBottom="5dp"
+                android:visibility="gone" />
+
+            <com.gathin.tvhome.SettingsValueRow
+                android:id="@+id/menuRimChoice"
+                style="@style/SettingsRow"
+                android:layout_marginBottom="5dp"
+                android:visibility="gone" />
+
+
+
+
+
+
+
         </LinearLayout>
     </ScrollView>
+
+
+
 
             <LinearLayout
             android:clipChildren="false"
@@ -627,6 +662,18 @@
 
                 <TextView
                     android:id="@+id/backdropLiquidHint"
+                    style="@style/SettingsHint"
+                    android:gravity="center"
+                    android:layout_marginBottom="14dp" />
+
+                <TextView
+                    android:id="@+id/backdropGlisse"
+                    style="@style/SettingsOptionRow"
+                    android:layout_marginBottom="0dp"
+                    android:text="@string/dock_backdrop_glisse" />
+
+                <TextView
+                    android:id="@+id/backdropGlisseHint"
                     style="@style/SettingsHint"
                     android:gravity="center"
                     android:layout_marginBottom="14dp" />

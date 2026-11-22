@@ -523,9 +523,9 @@ public class AppLibraryActivity extends UiActivity implements AppAdapter.TileLis
         // work of reading as "glass", not a sharper blur standing out against a much softer one.
         float sigma = BACKDROP_BLUR_SIGMA_DP * density;
         dockBlurEffectBase = RenderEffect.createBlurEffect(sigma, sigma, vibrancyEffect, Shader.TileMode.CLAMP);
-        if (Config.BACKDROP_LIQUID.equals(cfg.dockBackdrop) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        if (Config.isLiquid(cfg.dockBackdrop) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             try {
-                dockLiquidShader = new RuntimeShader(LiquidGlassShader.SOURCE);
+                dockLiquidShader = new RuntimeShader(Config.lensSource(Config.lastBackdrop));
             } catch (Exception | LinkageError e) {
                 Log.w("TvHome.Library", "liquid glass shader unavailable, falling back to plain blur: " + e);
             }
@@ -558,6 +558,7 @@ public class AppLibraryActivity extends UiActivity implements AppAdapter.TileLis
             dockLiquidShader.setFloatUniform("cornerRadius", dockGlassRadius);
             dockLiquidShader.setFloatUniform("refractionHeight", 2f * density);
             dockLiquidShader.setFloatUniform("refractionAmount", Config.dockShiftDp(this, 46) * density);
+            Config.glisseUniforms(this, dockLiquidShader, true);
             try {
                 effect = RenderEffect.createChainEffect(
                         RenderEffect.createRuntimeShaderEffect(dockLiquidShader, "content"), dockBlurEffectBase);
@@ -710,6 +711,7 @@ public class AppLibraryActivity extends UiActivity implements AppAdapter.TileLis
         android.util.Log.i("TileMenu", "grid glass=" + withGlass + " backdrop=" + backdrop + " bitmap=" + (wallpaperBitmap != null));
         TileMenu menu = new TileMenu(this, backdrop, withGlass);
         PopupWindow popup = glassPopup(menu.panel);
+        menu.bind(popup);
         menu.addRow(popup, R.string.library_rename, R.drawable.ic_menu_rename, false, () -> showRenameDialog(pkg, label, position));
         String key = adapter.keyAt(position);
         if (key != null) menu.addRow(popup, R.string.tile_move, R.drawable.ic_menu_move, false, () -> requestMove(key));
@@ -727,12 +729,12 @@ public class AppLibraryActivity extends UiActivity implements AppAdapter.TileLis
             menu.addRow(popup, R.string.library_uninstall, R.drawable.ic_menu_delete, true, () -> openExternal(uninstall, label));
         }
         final int[] pos = placeMenu(popup, menu.panel, card);
-        final boolean liquid = Config.BACKDROP_LIQUID.equals(backdrop);
+        menu.setOrigin(pos[4] == 1, pos[5] == 1);
+        final boolean liquid = Config.isLiquid(backdrop);
         Runnable show = () -> {
-            // Fade only: the glass behind the panel is cut for its final position.
-            menu.panel.setAlpha(0f);
+            // Opens from its bottom-left corner (TileMenu.open); the glass behind the panel is cut for its final position.
             popup.showAtLocation(root, Gravity.NO_GRAVITY, pos[0], pos[1]);
-            menu.panel.animate().alpha(1f).setDuration(160).start();
+            menu.open(false);
             View first = menu.firstRow();
             if (first != null) first.requestFocus();
         };
@@ -813,7 +815,7 @@ public class AppLibraryActivity extends UiActivity implements AppAdapter.TileLis
     }
 
     private PopupWindow glassPopup(View panel) {
-        PopupWindow popup = new PopupWindow(panel, (int) (220 * density), ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        PopupWindow popup = new TileMenu.MorphPopup(panel, (int) (220 * density), ViewGroup.LayoutParams.WRAP_CONTENT, true);
         popup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));   // needed for Back to dismiss
         popup.setOutsideTouchable(true);
         popup.setAnimationStyle(0);
@@ -880,7 +882,12 @@ public class AppLibraryActivity extends UiActivity implements AppAdapter.TileLis
         int right = at[0] + Math.round(card.getWidth() * card.getScaleX()) + gap;
         int x = right + width <= root.getWidth() - margin ? right : at[0] - gap - width;
         x = Math.max(margin, Math.min(x, root.getWidth() - width - margin));
-        int y = Math.max(margin, Math.min(at[1], root.getHeight() - height - margin));
-        return new int[]{x, y, width, height};
+        // Its top is level with the tile's top; when the screen has no room below for the whole menu, its bottom is level with
+        // the tile's bottom instead. The menu grows from the corner facing the tile: the left one if it is to the tile's right.
+        boolean onLeft = right + width > root.getWidth() - margin;
+        int tileBottom = at[1] + Math.round(card.getHeight() * card.getScaleY());
+        boolean bottomLevel = at[1] + height > root.getHeight() - margin;
+        int y = bottomLevel ? Math.max(margin, Math.min(tileBottom - height, root.getHeight() - height - margin)) : Math.max(margin, at[1]);
+        return new int[]{x, y, width, height, onLeft ? 1 : 0, bottomLevel ? 1 : 0};
     }
 }

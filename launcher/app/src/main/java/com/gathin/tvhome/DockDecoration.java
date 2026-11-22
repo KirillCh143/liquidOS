@@ -98,6 +98,23 @@ public class DockDecoration extends RecyclerView.ItemDecoration {
     }
 
     /**
+     * The band's corner radius so that it is concentric with the FOCUSED tile's corners, not the resting ones: a focused
+     * tile is zoomed (AppAdapter.FOCUS_SCALE), so its corners are tileRadius * zoom, and it also reaches closer to the
+     * band's edge by half of its growth. The radius is the focused corner's radius plus the gap left between the zoomed
+     * tile and the band (the smaller of the side and top gaps), never more than twice the focused radius.
+     *
+     * @param sidePadPx   the band's padding at the sides, around the resting tile
+     * @param vertPadPx   the band's padding above and below the resting tile
+     */
+    static float focusedRadiusPx(float tileRadiusPx, float zoom, int tileWidthPx, int tileHeightPx, float sidePadPx, float vertPadPx) {
+        float focused = tileRadiusPx * zoom;
+        float gapSide = sidePadPx - (zoom - 1f) * tileWidthPx / 2f;
+        float gapVert = vertPadPx - (zoom - 1f) * tileHeightPx / 2f;
+        float gap = Math.max(0f, Math.min(gapSide, gapVert));
+        return focused + Math.min(gap, focused);
+    }
+
+    /**
      * The band's padding on every side for dock_even_padding: the gap between two dock tiles (a cell minus its tile, as
      * AppAdapter.tileWidthPx lays them out), capped by the room the grid leaves at its edges.
      */
@@ -119,7 +136,7 @@ public class DockDecoration extends RecyclerView.ItemDecoration {
     @Override
     public void onDraw(@NonNull Canvas c, @NonNull RecyclerView parent, @NonNull RecyclerView.State state) {
         boolean any = false;
-        int cardWidth = 0;
+        int cardWidth = 0, cardHeight = 0;
         for (int i = 0; i < parent.getChildCount(); i++) {
             View child = parent.getChildAt(i);
             int pos = parent.getChildAdapterPosition(child);
@@ -132,6 +149,7 @@ public class DockDecoration extends RecyclerView.ItemDecoration {
             float r = l + card.getWidth();
             float b = t + card.getHeight();
             cardWidth = card.getWidth();
+            cardHeight = card.getHeight();
             if (!any) {
                 rect.set(l, t, r, b);
                 any = true;
@@ -159,7 +177,8 @@ public class DockDecoration extends RecyclerView.ItemDecoration {
             float room = (singleRow ? rect.top : Math.min(rect.top, Math.min(rect.left, parent.getWidth() - rect.right))) - density;
             float even = evenPaddingPx(inner, dockSize, cardWidth, room);
             rect.inset(-even, -pad);   // the sides are even with the gap; the height stays fixed, as before
-            radius = radiusPx(radius, even);
+            // 6 px more above and below are added just below; the radius follows the focused (zoomed) tile.
+            radius = focusedRadiusPx(radius, AppAdapter.FOCUS_SCALE, cardWidth, cardHeight, even, pad + 6f);
         } else {
             // dock_even_padding off: the band as before, with its fixed 26 dp corners.
             rect.inset(singleRow ? -sidePad : -side, -pad);
