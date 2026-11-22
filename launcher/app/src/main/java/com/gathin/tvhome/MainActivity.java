@@ -3277,6 +3277,7 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
         panel.findViewById(R.id.colLeft).getLayoutParams().width = tileWidth;
         panel.findViewById(R.id.colRight).getLayoutParams().width = tileWidth;
         PopupWindow popup = glassPopup(panel, ViewGroup.LayoutParams.WRAP_CONTENT);
+        quickPlate = new QuickPlate.Shared(reducedMotion || !Config.animationsOn(this));
         View reboot = addSettingsTile(panel, R.id.tileReboot, R.layout.item_settings_tile, R.drawable.ic_tabler_power,
                 getString(R.string.grid_reboot), popup, false, () -> {
             // No app can reboot a TV outright without a system permission this launcher does not have (and
@@ -3343,8 +3344,9 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
         panel.setAlpha(0f);
         popup.showAtLocation(anchor.getRootView(), Gravity.TOP | Gravity.LEFT, x, y);
         panel.animate().alpha(1f).setDuration(reducedMotion ? Motion.REDUCED_MS : 160).start();
-        calmAnchor(anchor, popup);
-        wifi.requestFocus();   // the Network tile takes focus first, not Power
+        final AnchorLook look = calmAnchor(anchor, popup);
+        tileLook = look;
+        wifi.requestFocus();   // the Network tile takes focus first, not Power; there is no way back to the button
         for (int id : new int[]{R.id.tileReboot, R.id.tileWifi, R.id.tileLauncher, R.id.tileAndroid, R.id.tileSleep}) {
             FrameLayout slot = panel.findViewById(id);
             View tile = slot.getChildAt(0);
@@ -3362,34 +3364,63 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
         }
     }
 
-    /** While the Settings grid is open the pill keeps window focus state, so pill_bg would stay focus-white behind
-     *  it: swap in a state-free resting look and white content until the popup closes. */
-    private void calmAnchor(View anchor, PopupWindow popup) {
-        android.graphics.drawable.Drawable bg = anchor.getBackground();
-        TextView text = anchor instanceof TextView ? (TextView) anchor : null;
-        android.content.res.ColorStateList colors = text != null ? text.getTextColors() : null;
-        android.content.res.ColorStateList tint = text != null ? text.getCompoundDrawableTintList() : null;
-        if (wallpaperPlayer.hasDockBlur() || anchor.getId() == R.id.btnSettings) {
-            // The pill keeps the dock's wash while the grid is open (state-free, so no focus white behind it).
-            Config wash = Config.load(this);
-            anchor.setBackground(rimmed(restWash(21 * density, Config.dockLightGlass(wash, Config.dark(Config.PART_SUB)), Config.menuOpacity(this, wash.dockOpacity)), 21 * density,
-                    anchor.getId() == R.id.btnSettings ? CLOCK_PILL_RIM_DEGREES : 0f));
-        } else {
-            anchor.setBackgroundResource(R.drawable.pill_bg_rest);
+    /** The quick settings grid's one plate (QuickPlate) and the clock button's look; set while the grid is open. */
+    private QuickPlate.Shared quickPlate;
+    private AnchorLook tileLook;
+
+    /** The button the grid hangs from: its own look (the focus white, as long as no tile is selected) or a calm resting look
+     *  (the dock's wash and white content) while a tile has the focus. */
+    private final class AnchorLook {
+        private final View anchor;
+        private final android.graphics.drawable.Drawable bg;
+        private final TextView text;
+        private final android.content.res.ColorStateList colors, tint;
+        private boolean calm;
+
+        AnchorLook(View anchor) {
+            this.anchor = anchor;
+            this.bg = anchor.getBackground();
+            this.text = anchor instanceof TextView ? (TextView) anchor : null;
+            this.colors = text != null ? text.getTextColors() : null;
+            this.tint = text != null ? text.getCompoundDrawableTintList() : null;
         }
-        if (text != null) {
-            int calmText = anchor.getId() == R.id.btnSettings && blackTextOnWash(Config.load(this)) ? Color.BLACK : Color.WHITE;
-            text.setTextColor(calmText);
-            text.setCompoundDrawableTintList(android.content.res.ColorStateList.valueOf(calmText));
+
+        void set(boolean calmOn) {
+            if (calm == calmOn) return;
+            calm = calmOn;
+            if (!calmOn) { restore(); return; }
+            if (wallpaperPlayer.hasDockBlur() || anchor.getId() == R.id.btnSettings) {
+                // The pill keeps the dock's wash while a tile is selected (state-free, so no focus white behind it).
+                Config wash = Config.load(MainActivity.this);
+                anchor.setBackground(rimmed(restWash(21 * density, Config.dockLightGlass(wash, Config.dark(Config.PART_SUB)), Config.menuOpacity(MainActivity.this, wash.dockOpacity)), 21 * density,
+                        anchor.getId() == R.id.btnSettings ? CLOCK_PILL_RIM_DEGREES : 0f));
+            } else {
+                anchor.setBackgroundResource(R.drawable.pill_bg_rest);
+            }
+            if (text != null) {
+                int calmText = anchor.getId() == R.id.btnSettings && blackTextOnWash(Config.load(MainActivity.this)) ? Color.BLACK : Color.WHITE;
+                text.setTextColor(calmText);
+                text.setCompoundDrawableTintList(android.content.res.ColorStateList.valueOf(calmText));
+            }
         }
-        popup.setOnDismissListener(() -> {
-            if (openPopup == popup) openPopup = null;
+
+        void restore() {
             anchor.setBackground(bg);
             if (text != null) {
                 text.setTextColor(colors);
                 text.setCompoundDrawableTintList(tint);
             }
+        }
+    }
+
+    private AnchorLook calmAnchor(View anchor, PopupWindow popup) {
+        final AnchorLook look = new AnchorLook(anchor);
+        popup.setOnDismissListener(() -> {
+            if (openPopup == popup) openPopup = null;
+            look.restore();
+            if (tileLook == look) tileLook = null;
         });
+        return look;
     }
 
     /** Local patch: one grid tile's own independent blur/liquid glass layer — its "glass" ImageView
@@ -3520,17 +3551,47 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
             action.run();
         });
         boolean rtl = getResources().getBoolean(R.bool.rtl_menu_bar);
+        // The focus white is the one plate gliding between the tiles (QuickPlate), not each tile's own background.
+        tile.setBackground(null);
+        final QuickPlate.Shared plate = quickPlate;
+        // The tile must not clip its children to its own bounds: its share of the plate runs over into the gaps to the
+        // neighbouring tiles, and a clipped share left a dark strip there while the plate moved.
+        if (tile instanceof ViewGroup) {
+            ((ViewGroup) tile).setClipChildren(false);
+            ((ViewGroup) tile).setClipToPadding(false);
+        }
+        slot.setClipChildren(false);   // the slot around the tile clips its child the same way
+        slot.setClipToPadding(false);
+        QuickPlate share = tile.findViewById(R.id.plate);
+        if (share != null && plate != null) share.attach(plate, tile, slot, panel);
         // Local patch: a focused tile grows 5%, the same idea as the dock's own focus zoom (AppAdapter.FOCUS_SCALE).
         tile.setOnFocusChangeListener((v, focused) -> {
             if (pivotEnd) v.setPivotX(rtl ? 0f : v.getWidth());
-            // Focused = plain white tile (tile_bg_liquid), so the glass layer stands down while it is.
-            View glassLayer = v.findViewById(R.id.glass);
-            if (glassLayer != null) glassLayer.setVisibility(focused ? View.INVISIBLE : View.VISIBLE);
+            if (focused) {
+                if (tileLook != null) tileLook.set(true);
+                if (plate != null) placePlate(plate, v, slot, panel);
+            }
             v.animate().scaleX(focused ? 1.05f : 1f).scaleY(focused ? 1.05f : 1f)
                     .setDuration(reducedMotion ? Motion.REDUCED_MS : 150).start();
         });
         slot.addView(tile);
         return tile;
+    }
+
+    /** Puts the quick grid's plate under a tile that has just taken focus. The first tile is selected as the grid opens, before
+     *  it has been laid out, so the plate waits for its size. */
+    private void placePlate(QuickPlate.Shared plate, View tile, View slot, View panel) {
+        if (tile.getWidth() > 0) {
+            plate.moveTo(QuickPlate.focusedRect(tile, slot, panel, 1.05f));
+            return;
+        }
+        tile.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                if (r - l <= 0) return;
+                v.removeOnLayoutChangeListener(this);
+                if (v.hasFocus()) plate.moveTo(QuickPlate.focusedRect(v, slot, panel, 1.05f));
+            }
+        });
     }
 
     /** A grid tile's own Up/Left/Down/Right neighbour (null: there isn't one) — always consumed regardless, so

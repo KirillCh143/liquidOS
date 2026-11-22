@@ -266,8 +266,8 @@ final class TileMenu {
 
     /**
      * Moves the focus plate under a row, after the Spring dropdown of designbookmark.com: the plate's top and bottom edges
-     * each run on their own spring. The edge facing the move is stiff (620 / 36) and the one behind it soft (200 / 20),
-     * so the plate stretches towards the new row and then catches up, which is what shows the selection moving.
+     * each run on their own spring. The edge facing the move is stiffer and the one behind it softer, so the plate
+     * stretches a little towards the new row and then catches up, which is what shows the selection moving.
      * snap: no animation (the first placement, a re-layout, reduced motion).
      */
     private void movePlate(View row, boolean snap) {
@@ -293,6 +293,8 @@ final class TileMenu {
             @Override public float getValue(Plate p) { return p.bottom; }
             @Override public void setValue(Plate p, float v) { p.bottom = v; p.invalidate(); }
         };
+        /** The same springs as the quick settings grid's plate (QuickPlate): nearly critically damped, a light stretch. */
+        private static final float LEAD_K = 700f, LEAD_Z = 0.95f, TRAIL_K = 420f, TRAIL_Z = 0.92f;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final float radius, minHeight;
         private float top, bottom, left, right, targetTop = Float.NaN;
@@ -304,8 +306,8 @@ final class TileMenu {
             this.minHeight = 16f * context.getResources().getDisplayMetrics().density;
             paint.setColor(FOCUS_FILL);
             setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-            topSpring = new SpringAnimation(this, TOP).setSpring(new SpringForce().setStiffness(620f).setDampingRatio(0.72f));
-            bottomSpring = new SpringAnimation(this, BOTTOM).setSpring(new SpringForce().setStiffness(620f).setDampingRatio(0.72f));
+            topSpring = new SpringAnimation(this, TOP).setSpring(new SpringForce().setStiffness(LEAD_K).setDampingRatio(LEAD_Z));
+            bottomSpring = new SpringAnimation(this, BOTTOM).setSpring(new SpringForce().setStiffness(LEAD_K).setDampingRatio(LEAD_Z));
             topSpring.setMinimumVisibleChange(0.25f);
             bottomSpring.setMinimumVisibleChange(0.25f);
         }
@@ -326,8 +328,8 @@ final class TileMenu {
         void glide(float t, float b) {
             boolean down = !Float.isNaN(targetTop) && t > targetTop;
             // The leading edge (the bottom going down, the top going up) is stiff, the trailing one soft.
-            tune(down ? bottomSpring : topSpring, 620f, 0.723f);
-            tune(down ? topSpring : bottomSpring, 200f, 0.707f);
+            tune(down ? bottomSpring : topSpring, LEAD_K, LEAD_Z);
+            tune(down ? topSpring : bottomSpring, TRAIL_K, TRAIL_Z);
             targetTop = t;
             topSpring.animateToFinalPosition(t);
             bottomSpring.animateToFinalPosition(b);

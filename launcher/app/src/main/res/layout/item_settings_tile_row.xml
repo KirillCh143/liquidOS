@@ -27,6 +27,13 @@
         android:duplicateParentState="true"
         android:importantForAccessibility="no" />
 
+    <!-- The focus plate's share for this tile (QuickPlate), above the wash and under the icon and label. -->
+    <com.gathin.tvhome.QuickPlate
+        android:id="@+id/plate"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:importantForAccessibility="no" />
+
     <!-- duplicateParentState, here and on icon/title below: pill_text's focused-state black only ever applies
          if a view's own drawable state includes it — of these three, only the tile (their ancestor) is
          actually focusable, so each one has to pass its parent's state down to the next. -->
