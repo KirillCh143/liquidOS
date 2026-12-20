@@ -1,7 +1,18 @@
 {
     "package": {
         "downloadUrlList": [
-            "https://github.com/KirillCh143/liquidOS/releases/download/v0.9.17/liquidOS-0.9.17.apk"
+            "https://github.com/KirillCh143/liquidOS/releases/download/v0.9.18/liquidOS-0.9.18.apk"
+        ]
+    },
+    "Beta 0.9.18": {
+        "versionCode": 18,
+        "changelog": [
+            "Smoother on weak TVs: fewer redraws, Home keeps its tiles while another app runs",
+            "Fix: the screen flickered on some TVs when opening all apps"
+        ],
+        "changelog_ru": [
+            "Плавнее на слабых ТВ: меньше перерисовок, главный экран не сбрасывает плитки, пока открыто другое приложение",
+            "Исправлено: экран мигал на некоторых ТВ при открытии всех приложений"
         ]
     },
     "Beta 0.9.17": {
