@@ -29,6 +29,16 @@ final class UpdateBadge {
         });
     }
 
+    /** At the view's end edge, insetDp in from it, centred vertically. */
+    static void endCentre(View view, boolean on, float sizeDp, float insetDp) {
+        float d = view.getResources().getDisplayMetrics().density;
+        set(view, on, sizeDp, (v, size) -> {
+            boolean rtl = v.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
+            float x = rtl ? insetDp * d + size / 2f : v.getWidth() - insetDp * d - size / 2f;
+            return new float[]{x, v.getHeight() / 2f};
+        });
+    }
+
     /** On the top end corner of child (a view inside host), drawn in host's overlay so it may stand out over the
      *  child's edge; its centre is inset dp inside that corner. */
     static void onChildCorner(View host, View child, boolean on, float sizeDp, float insetDp) {

@@ -1395,8 +1395,9 @@ public final class LauncherSettingsActivity extends UiActivity {
     /** Local patch: a red dot on the top right corner of About's icon chip in the menu while a newer liquidOS waits
      *  on GitHub (AppUpdater). */
     private void refreshUpdateBadge() {
-        ((TextView) findViewById(R.id.updateCheckChoice)).setText(
-                AppUpdater.hasUpdate(this) ? R.string.update_install_now : R.string.update_check);
+        TextView updateRow = findViewById(R.id.updateCheckChoice);
+        updateRow.setText(AppUpdater.hasUpdate(this) ? R.string.update_install_now : R.string.update_check);
+        UpdateBadge.endCentre(updateRow, AppUpdater.hasUpdate(this), 8f, 15f);   // where a row's value would end
         ViewGroup about = findViewById(R.id.navAbout);
         for (int i = 0; about != null && i < about.getChildCount(); i++) {
             if (about.getChildAt(i) instanceof ImageView) {

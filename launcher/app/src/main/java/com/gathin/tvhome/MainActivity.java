@@ -3320,7 +3320,7 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
         View launcherTile = addSettingsTile(panel, R.id.tileLauncher, R.layout.item_settings_tile_row, R.drawable.ic_tabler_home_edit,
                 getString(R.string.grid_launcher_settings), popup, false, () -> startActivityForResult(
                         launcherSettingsIntent(), LAUNCHER_SETTINGS_REQUEST));
-        UpdateBadge.corner(launcherTile, AppUpdater.hasUpdate(this), 10f, 10f);   // the way to About and the update
+        UpdateBadge.endCentre(launcherTile, AppUpdater.hasUpdate(this), 10f, 10f);   // at its end, centred vertically
         // "Домашний экран" on two lines, styled like the Network tile: the first word as its title, the rest as its
         // smaller, dimmer second line (a single word stays a plain title).
         String homeLabel = getString(R.string.grid_launcher_settings);
