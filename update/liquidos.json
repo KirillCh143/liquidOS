@@ -1,7 +1,20 @@
 {
     "package": {
         "downloadUrlList": [
-            "https://github.com/KirillCh143/liquidOS/releases/download/v0.9.19/liquidOS-0.9.19.apk"
+            "https://github.com/KirillCh143/liquidOS/releases/download/v0.9.20/liquidOS-0.9.20.apk"
+        ]
+    },
+    "Beta 0.9.20": {
+        "versionCode": 20,
+        "changelog": [
+            "Aerial video screensaver now starts reliably in ~2 s instead of stalling 30+ s or staying black: fast 2.5 s CDN failover, bad-edge cooldown, fallback DNS and warm keep-alive tail/moov caching",
+            "Aerial screensaver now falls back to the clock after repeated playback failures and releases MediaPlayer/Surface cleanly off the main thread",
+            "Fix: idle screensaver (video or clock) could appear once over YouTube or another running app"
+        ],
+        "changelog_ru": [
+            "Видеозаставка теперь стабильно запускается за ~2 с вместо зависаний на 30+ с и чёрного экрана: быстрое переключение CDN-узлов (таймаут 2.5 с), обход зависающих IP, резервный DNS и кэширование заголовка/moov по одному соединению",
+            "При повторяющихся ошибках воспроизведения видеозаставка переключается на часы вместо вечного чёрного экрана, а плеер и Surface освобождаются в фоне",
+            "Исправлено: заставка (и видео, и часы) могла один раз включиться поверх YouTube или другого открытого приложения"
         ]
     },
     "Beta 0.9.19": {
