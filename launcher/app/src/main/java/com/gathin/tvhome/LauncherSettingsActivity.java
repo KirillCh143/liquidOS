@@ -498,7 +498,7 @@ public final class LauncherSettingsActivity extends UiActivity {
         row.setCompoundDrawableTintList(null);   // the green tick keeps its colour
         if (plainIcon) {
             face = getDrawable(R.drawable.ic_user_circle).mutate();
-            face.setTintList(getResources().getColorStateList(R.drawable.settings_text, getTheme()));   // the row's text colour
+            face.setTintList(row.getTextColors());   // the row's text colour
             face.setBounds(0, 0, size, size);
         } else {
             face = new Avatars.Face(emoji, size, size);

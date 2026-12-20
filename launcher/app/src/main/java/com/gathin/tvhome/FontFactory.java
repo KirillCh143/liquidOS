@@ -68,6 +68,7 @@ final class FontFactory implements LayoutInflater.Factory2 {
     }
 
     /** Puts the font on the view for the weight this array names (textStyle, fontFamily); recycles the array. */
+    @android.annotation.SuppressLint("ResourceType")
     private static void apply(TextView text, Context context, String code, TypedArray a) {
         try {
             int style = a.getInt(0, 0);

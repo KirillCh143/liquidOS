@@ -103,19 +103,23 @@
         android:visibility="gone"
         android:importantForAccessibility="no" />
 
-    <!-- Top shelf: the focused dock app's name, positioned above the dock in code. -->
+    <!-- Top shelf: the focused dock app's name, positioned above the dock in code. Fixed match_parent width
+         keeps heroName.setText() from triggering a full-root relayout on every tile focus change. -->
     <LinearLayout
         android:id="@+id/hero"
-        android:layout_width="wrap_content"
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginStart="39dp"
+        android:layout_marginEnd="39dp"
         android:orientation="vertical"
         android:alpha="0">
 
         <TextView
             android:id="@+id/heroName"
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:gravity="left"
+            android:ellipsize="end"
             android:textColor="#FFFFFFFF"
             android:textSize="48sp"
             android:fontFamily="?attr/uiFontLight"

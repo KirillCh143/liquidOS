@@ -120,6 +120,7 @@ final class LiquidClockLayout extends FrameLayout {
     }
 
     /** The dock's own: a saturation lift and a white lift, then the Launcher settings' blur. */
+    @android.annotation.TargetApi(Build.VERSION_CODES.S)
     private RenderEffect blurRecipe(Context context) {
         ColorMatrix vibrancy = new ColorMatrix();
         vibrancy.setSaturation(1.1f);
@@ -316,6 +317,7 @@ final class LiquidClockLayout extends FrameLayout {
 
     /** The dock's lens on the digits: the shader needs the mask for the glyph outline, so it is rebuilt with it. */
     private void applyEffect(Bitmap maskBitmap) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return;
         glass.setRenderEffect(null);
         if (blurBase == null || flat) return;
         RenderEffect effect = blurBase;

@@ -140,7 +140,7 @@
     <string name="settings_title">Pantalla de inicio</string>
     <string name="settings_back">Atrás</string>
     <string name="columns_desc">Cuántas apps caben en una fila de la pantalla de inicio.</string>
-    <string name="dock_opacity_desc">Cuán opaco es el panel del dock. 0 % es totalmente transparente.</string>
+    <string name="dock_opacity_desc" formatted="false">Cuán opaco es el panel del dock. 0 % es totalmente transparente.</string>
     <string name="dock_blur_desc">Cuánto se desenfoca el fondo de pantalla tras el dock.</string>
     <string name="wallpapers_github">Descargar fondos desde GitHub</string>
     <string name="dl_connecting">Conectando…</string>
@@ -233,7 +233,7 @@
     <string name="menu_edge_label">Tamaño del borde de los menús</string>
     <string name="menu_edge_desc">Ancho del borde refractante del menú de mosaicos, del panel rápido y del botón con reloj y avatar con el tema Cristal líquido.</string>
     <string name="menu_opacity_label">Opacidad de los menús</string>
-    <string name="menu_opacity_desc">Qué tan opacos son los paneles de los menús: menú de mosaicos, panel rápido, botón con reloj y avatar. 0 % es totalmente transparente.</string>
+    <string name="menu_opacity_desc" formatted="false">Qué tan opacos son los paneles de los menús: menú de mosaicos, panel rápido, botón con reloj y avatar. 0 % es totalmente transparente.</string>
     <string name="dock_shift_label">Desplazamiento de píxeles del dock</string>
     <string name="dock_shift_desc">Cuánto desplaza los píxeles el tema Cristal líquido en el borde del dock.</string>
     <string name="menu_shift_label">Desplazamiento de píxeles de los menús</string>

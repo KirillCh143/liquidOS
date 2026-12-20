@@ -447,11 +447,8 @@ final class TileMenu {
         content.setScaleX(done ? 1f : scale);
         content.setScaleY(done ? 1f : scale);
         content.setAlpha(done ? 1f : leaving ? clamp((t - 0.55f) / 0.45f) : clamp((t - 0.15f) / 0.6f));
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-            float blur = done ? 0f : 6f * density * (1f - Math.min(t, 1f));
-            content.setRenderEffect(blur > 0.5f
-                    ? android.graphics.RenderEffect.createBlurEffect(blur, blur, android.graphics.Shader.TileMode.CLAMP) : null);
-        }
+        // Skip per-frame RenderEffect blur on content during the spring morph: creating a fresh blur RenderEffect
+        // every frame stalled weak GPUs while opening/closing the tile menu.
     }
 
     View firstRow() {

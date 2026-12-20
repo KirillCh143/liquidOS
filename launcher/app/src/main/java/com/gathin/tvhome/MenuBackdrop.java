@@ -67,7 +67,9 @@ final class MenuBackdrop {
         blurred.setScaleType(ImageView.ScaleType.FIT_XY);
         // The same blur as the dock and the menu's glass: Launcher settings, "Blur intensity".
         float sigma = Config.dockBlur(context) * density;
-        if (sigma > 0f) blurred.setRenderEffect(RenderEffect.createBlurEffect(sigma, sigma, Shader.TileMode.CLAMP));
+        if (sigma > 0f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            blurred.setRenderEffect(RenderEffect.createBlurEffect(sigma, sigma, Shader.TileMode.CLAMP));
+        }
         sharp = new ImageView(context);
         sharp.setImageBitmap(patch);
         sharp.setScaleType(ImageView.ScaleType.FIT_XY);
@@ -75,6 +77,7 @@ final class MenuBackdrop {
             v.setFocusable(false);
             v.setClickable(false);
             v.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            v.forceHasOverlappingRendering(false);
             v.setAlpha(0f);
         }
     }
@@ -156,12 +159,15 @@ final class MenuBackdrop {
         }
     }
 
-    /** Takes the covers off, fading out. */
+    /** Takes the covers off, fading out, and drops bitmap references once detached so the 8 MB copy can be reclaimed. */
     void dismiss() {
         if (!shown) return;
         shown = false;
-        for (final View v : new View[]{blurred, sharp}) {
-            v.animate().alpha(0f).setDuration(120).withEndAction(() -> parent.removeView(v)).start();
+        for (final ImageView v : new ImageView[]{blurred, sharp}) {
+            v.animate().alpha(0f).setDuration(120).withEndAction(() -> {
+                parent.removeView(v);
+                v.setImageDrawable(null);
+            }).start();
         }
     }
 }

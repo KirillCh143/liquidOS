@@ -78,9 +78,6 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.annotation.NonNull;
-import androidx.dynamicanimation.animation.FloatPropertyCompat;
-import androidx.dynamicanimation.animation.SpringAnimation;
-import androidx.dynamicanimation.animation.SpringForce;
 import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
@@ -162,7 +159,6 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
     }
     /** The time/avatar pill's own turn of GlassRim's gradient, in degrees. */
     private static final float CLOCK_PILL_RIM_DEGREES = -130f;
-    private GlassView glass;
     private View ambient;
     private TextView heroName;
     /** The top shelf: heroName, plus the cinematic shelf's "Last opened" line and dock position dots. */
@@ -174,12 +170,8 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
     /** config.xml ambient_glow, overridable by a theme. Off: the glow view is gone and no fade or colour animator
      *  is started for it, so a focus move costs nothing extra on a launcher that runs all day. */
     private boolean ambientGlow;
-    /** config.xml app_glow: the highlight takes the focused app's colour on every tile. */
-    private boolean appGlow;
     /** config.xml glow_style: the shape setAmbient paints the glow mask in. */
     private String glowStyle;
-    /** config.xml cinematic_white_focus: the cinematic shelf keeps the white highlight. */
-    private boolean cinematicWhiteFocus;
     private ImageView heroArt;
     /** config.xml cinematic_dots: false leaves the dock position dots out of the cinematic shelf. */
     private boolean heroDotsShown = true;
@@ -189,8 +181,6 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
     private final Map<String, Bitmap> heroArtCache = new HashMap<>();
     /** The app whose artwork heroArt shows, so focusing it again only fades it back in. */
     private String heroArtKey;
-    /** The focus glow's colour while the cinematic shelf tints it, 0 for plain white glass. */
-    private int glassAccent;
     private int ambientColor = -1;
     private ValueAnimator ambientAnimator;
     private boolean heroShown;
@@ -222,15 +212,10 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
     /** Optional time-of-day backdrop (config.xml, sky_intensity); 0 keeps it hidden. */
     private SkyView sky;
     private String vpnApp;
-    private SpringAnimation springX, springY;
-    private float glassTargetX, glassTargetY;
-    // How far the grid has scrolled the glass. springY works without it, in grid content space, so a
-    // scroll moves the glass in lockstep with its tile instead of becoming a moving spring target.
-    private float glassScrollShift;
-    /** The same for springX, when single_row scrolls the grid sideways. */
-    private float glassScrollShiftX;
-    private int glassCardW;   // width of the tile the glass was last fitted to
-    private boolean glassShown;
+    /** Cached grid-to-root window offset for DockDecoration.MaskListener (recomputed only after layout changes). */
+    private float gridOffsetX, gridOffsetY;
+    private boolean gridOffsetValid;
+    private final int[] tmpLocA = new int[2], tmpLocB = new int[2];
     private final Rect tileRect = new Rect();
     private final Rect revealRect = new Rect();
     // Static so they survive the activity being destroyed while another app is open (low-memory TVs,
@@ -364,6 +349,9 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
             // Updates send REMOVED followed by ADDED; keep the tile until the new APK is ready.
             if (Intent.ACTION_PACKAGE_REMOVED.equals(intent.getAction())
                     && intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return;
+            AppAdapter.clearArtworkCache();
+            RecentApps.clearCache();
+            RecentAppsOverlay.clearCache();
             // In the background this only marks the tiles stale; onResume rebuilds them once.
             if (!tileRefresh.onPackagesChanged()) return;
             reloadApps(false);
@@ -444,20 +432,19 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
         dockBackdropBlur = Config.BACKDROP_BLUR.equals(cfg.dockBackdrop) && wallpaperPlayer.hasDockBlur();
         sky = findViewById(R.id.sky);
         sky.setIntensity(cfg.skyIntensity);
-        glass = findViewById(R.id.glass);
-        glass.setStyle(cfg.glassStyle);
-        if (festive) glass.setAccent(festival.accentColor());
+        // GlassView draws nothing now (onDraw is empty); keep it GONE so it never participates in layout or animations.
+        View glass = findViewById(R.id.glass);
+        if (glass != null) glass.setVisibility(View.GONE);
         ambient = findViewById(R.id.ambient);
         // The glow is one bitmap, so its alpha can be applied while drawing it. Otherwise every frame of
         // a fade renders it into a full-screen offscreen buffer first.
         ambient.forceHasOverlappingRendering(false);
         ambientGlow = cfg.ambientGlow;
-        appGlow = cfg.appGlow;
         if (!ambientGlow) ambient.setVisibility(View.GONE);
         heroName = findViewById(R.id.heroName);
         hero = findViewById(R.id.hero);
-        // Local patch: a light shadow under the app's name, the same as under the date on the clock screensaver.
-        heroName.setShadowLayer(10f * density, 0, 2f * density, 0x55000000);
+        // Local patch: a light shadow under the app's name (4dp keeps blur rasterization light on weak GPUs).
+        heroName.setShadowLayer(4f * density, 0, 1.5f * density, 0x55000000);
         ((android.view.ViewGroup) hero).setClipChildren(false);   // the shadow reaches past the text's own box
         // The hero is now a group (name, and the cinematic lines): without this every fade of the default
         // shelf would render it through an offscreen buffer first, as the glow above notes.
@@ -468,7 +455,6 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
         cinematic = cfg.cinematicHome;
         glowStyle = cfg.glowStyle;
         heroDotsShown = cfg.cinematicDots;
-        cinematicWhiteFocus = cfg.cinematicWhiteFocus;
         heroArtAlpha = cfg.cinematicArt / 100f;
         if (cinematic) setUpCinematicShelf(cfg.cinematicScrim);
         // dock_title false: the name above the dock (and the cinematic lines under it) never shows; the glow
@@ -603,14 +589,20 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
         });
         // Local patch (see WallpaperPlayer.setDockMask): the dock's rect, translated from the grid's own
         // coordinates into root's, so the blurred wallpaper layer clips to exactly where the band is drawn.
+        // Cache the grid-to-root offset across draws so tile zoom frames don't allocate or walk the view tree.
         DockDecoration.MaskListener dockMask = wallpaperPlayer.hasDockBlur() ? (left, top, right, bottom, radius) -> {
-            int[] gridLoc = new int[2];
-            grid.getLocationInWindow(gridLoc);
-            int[] rootLoc = new int[2];
-            root.getLocationInWindow(rootLoc);
-            float dx = gridLoc[0] - rootLoc[0], dy = gridLoc[1] - rootLoc[1];
-            wallpaperPlayer.setDockMask(left + dx, top + dy, right + dx, bottom + dy, radius);
+            if (!gridOffsetValid) {
+                grid.getLocationInWindow(tmpLocA);
+                root.getLocationInWindow(tmpLocB);
+                gridOffsetX = tmpLocA[0] - tmpLocB[0];
+                gridOffsetY = tmpLocA[1] - tmpLocB[1];
+                gridOffsetValid = true;
+            }
+            wallpaperPlayer.setDockMask(left + gridOffsetX, top + gridOffsetY, right + gridOffsetX, bottom + gridOffsetY, radius);
         } : null;
+        if (wallpaperPlayer.hasDockBlur()) {
+            root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> gridOffsetValid = false);
+        }
         if (dockRow) {
             DockDecoration dockDecoration = new DockDecoration(COLUMNS, density, cinematic, cfg.alwaysShowNames, cfg.dockOpacity, Config.dockLightGlass(cfg), cfg.dockEvenPadding,
                     singleRow, cfg.dockBandAll, dockMask);
@@ -633,7 +625,8 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
             grid.setLayoutAnimation(new LayoutAnimationController(
                     AnimationUtils.loadAnimation(this, R.anim.tile_enter), 0.06f));
         }
-        adapter = new AppAdapter(this, this, COLUMNS, cfg, true, true, false);
+        // Home tiles sit on the dock band; dynamic elevation shadows on every tile recalculate on every zoom frame.
+        adapter = new AppAdapter(this, this, COLUMNS, cfg, true, false, false);
         dockApps = cfg.dockApps;
         fillDockLeavesSlots = !cfg.fillDock;
         Order savedOrder = Order.load(Order.file(this));
@@ -643,6 +636,7 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
         // tvOS layout: push the dock row towards the bottom of the screen — Home shows only the dock
         // (AppAdapter.reload's lockToDock), the rest of the grid lives in AppLibraryActivity (Down from the dock).
         grid.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            gridOffsetValid = false;
             int h = b - t;
             // Item height follows the tile size, which follows the columns (AppAdapter.tileWidthPx).
             int inner = (r - l) - grid.getPaddingLeft() - grid.getPaddingRight();
@@ -657,12 +651,13 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
             // A single row never shows the names under its tiles (the title above the row names the app), so the
             // 7dp gap and 22dp label item_app.xml keeps for them would only lift the row: sit it that much lower.
             if (singleRow && !cfg.alwaysShowNames) want += (int) (29 * density);
-            if (grid.getPaddingTop() != want) {
+            boolean paddingChanged = grid.getPaddingTop() != want;
+            if (paddingChanged) {
                 grid.setPadding(grid.getPaddingLeft(), want, grid.getPaddingRight(), grid.getPaddingBottom());
                 // A vertical grid parks the dock on the new padding line by scrolling (onTileFocused); a sideways
                 // row cannot scroll vertically, and the layout request made from inside this layout pass is
-                // dropped, so lay the row out again on the next frame. The glass and the title were placed for the
-                // old position, so fit them again once it has moved.
+                // dropped, so lay the row out again on the next frame. The title was placed for the old position,
+                // so fit it again once it has moved.
                 if (singleRow) grid.post(() -> {
                     grid.getViewTreeObserver().addOnGlobalLayoutListener(new ViewTreeObserver.OnGlobalLayoutListener() {
                         @Override
@@ -677,65 +672,12 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
                     grid.requestLayout();
                 });
             }
-            // Cold start or column count > 4: the first focus can run before the grid has its final width or
-            // padding, leaving the glass at the XML design size until a key is pressed.
-            grid.post(this::refitGlass);
+            // Cold start or padding shift: reposition the hero title once the dock has settled at its final Y.
+            if (paddingChanged || !heroShown) grid.post(this::refitHero);
             // Rebuilt by a settings change: show the grid once the padding has moved the dock down and the layout
             // that follows has been drawn.
             if (instantDock && h > 0) grid.post(() -> grid.post(this::revealGrid));
         });
-
-        // Keep the glass glued to its tile while the grid scrolls.
-        grid.addOnScrollListener(new RecyclerView.OnScrollListener() {
-            @Override
-            public void onScrolled(@NonNull RecyclerView rv, int dx, int dy) {
-                if (!glassShown) return;
-                glassTargetY -= dy;
-                glassScrollShift -= dy;
-                glass.setTranslationY(glass.getTranslationY() - dy);
-                // single_row scrolls sideways: the same bookkeeping on the other axis.
-                if (dx != 0) {
-                    glassTargetX -= dx;
-                    glassScrollShiftX -= dx;
-                    glass.setTranslationX(glass.getTranslationX() - dx);
-                }
-            }
-        });
-
-        // Liquid feel: soft springs on the highlight's position.
-        springX = new SpringAnimation(glass, new FloatPropertyCompat<View>("glassContentX") {
-            @Override
-            public float getValue(View v) {
-                return v.getTranslationX() - glassScrollShiftX;
-            }
-
-            @Override
-            public void setValue(View v, float value) {
-                v.setTranslationX(value + glassScrollShiftX);
-            }
-        });
-        springY = new SpringAnimation(glass, new FloatPropertyCompat<View>("glassContentY") {
-            @Override
-            public float getValue(View v) {
-                return v.getTranslationY() - glassScrollShift;
-            }
-
-            @Override
-            public void setValue(View v, float value) {
-                v.setTranslationY(value + glassScrollShift);
-            }
-        });
-        for (SpringAnimation s : new SpringAnimation[]{springX, springY}) {
-            if (reducedMotion) {
-                Motion.reduce(s);
-            } else if (!focusOvershoot) {
-                // Critically damped: glides straight onto the tile without swinging past it.
-                s.setSpring(new SpringForce().setStiffness(440f).setDampingRatio(1f));
-            } else {
-                s.setSpring(new SpringForce().setStiffness(260f)
-                        .setDampingRatio(0.58f));
-            }
-        }
 
         btnInputs = findViewById(R.id.btnInputs);
         View btnSettings = findViewById(R.id.btnSettings);
@@ -856,12 +798,6 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
                         true, pill.getId() == R.id.btnSettings ? CLOCK_PILL_RIM_DEGREES : 0f));
             }
         }
-
-        // Hide the glass when focus leaves the tiles.
-        getWindow().getDecorView().getViewTreeObserver().addOnGlobalFocusChangeListener((oldF, newF) -> {
-            boolean onTile = newF != null && newF.getId() == R.id.card;
-            if (!onTile) hideGlass();
-        });
 
         packageFilter.addAction(Intent.ACTION_PACKAGE_ADDED);
         packageFilter.addAction(Intent.ACTION_PACKAGE_REMOVED);
@@ -1062,7 +998,13 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
         restartIdleClock();
         promptsPaused = false;
         if (grid.getAdapter() == null) grid.setAdapter(adapter);   // dropped by onTrimMemory
-        switch (tileRefresh.onResume(packagesChangedSinceRebuild())) {
+        boolean packagesChanged = packagesChangedSinceRebuild();
+        if (packagesChanged) {
+            AppAdapter.clearArtworkCache();
+            RecentApps.clearCache();
+            RecentAppsOverlay.clearCache();
+        }
+        switch (tileRefresh.onResume(packagesChanged)) {
             case REBUILD:
                 tilesReady = false;
                 reloadApps(true);
@@ -1150,6 +1092,9 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
         reloadApps(animate, rebuild, true);
     }
 
+    /** Cold-start entrance played once: later rebuilds don't replay the legacy LayoutAnimation over the grid. */
+    private boolean enteredOnce;
+
     /**
      * @param entrance false puts focus back as an animated reload would, without replaying the tiles' entrance:
      *                 on a return to the same tiles it would only mark a change that didn't happen.
@@ -1161,8 +1106,6 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
         final int returnSlot = lastFocused;
         final boolean restoreFocus = animate || grid.hasFocus();
         if (restoreFocus) {
-            glassShown = false;
-            glass.setAlpha(0f);
             heroShown = false;
             hero.setAlpha(0f);
             ambient.setAlpha(0f);
@@ -1170,10 +1113,13 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
             heroArt.setAlpha(0f);
         }
         if (rebuild) reloadTiles();
-        if (animate && entrance && animations && !reducedMotion) {
+        if (animate && entrance && !enteredOnce && animations && !reducedMotion) {
+            enteredOnce = true;
             grid.scheduleLayoutAnimation();
             // A rebuild redraws the grid anyway; without one the entrance needs a draw to start.
             if (!rebuild) grid.invalidate();
+        } else if (rebuild) {
+            enteredOnce = true;
         }
 
         if (restoreFocus) {
@@ -1318,7 +1264,11 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
             heroArtKey = null;
             tileRefresh.invalidate();
         }
-        if (MemoryTrimPolicy.shouldRelease(level, started)) wallpaperPlayer.releaseForMemoryPressure();
+        if (MemoryTrimPolicy.shouldRelease(level, started)) {
+            wallpaperPlayer.releaseForMemoryPressure();
+            AppAdapter.clearArtworkCache();
+            RecentAppsOverlay.clearCache();
+        }
     }
 
     @Override
@@ -1362,9 +1312,6 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
     }
 
     // ---- reorder ---------------------------------------------------------------------------------
-
-    /** Blue the glass turns while reorder mode is on. */
-    private static final int REORDER_ACCENT = 0xFF6EC1FF;
 
     /**
      * Reorder mode (top-bar button). While it is on, every key comes here first:
@@ -1462,7 +1409,6 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
         if (adapter.hasEmptySlots()) reloadTiles();   // every position must hold a tile that can move
         reordering = true;
         orderAtStart = adapter.movableKeys();
-        glass.setAccent(REORDER_ACCENT);
         btnReorder.setActivated(true);
         return true;
     }
@@ -1606,7 +1552,6 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
         drop();
         reordering = false;
         adapter.setReordering(false);
-        glass.setAccent(festive ? festival.accentColor() : 0);
         btnReorder.setActivated(false);
         List<String> keys = adapter.movableKeys();
         List<String> before = orderAtStart;
@@ -1748,8 +1693,8 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
     public void onTileFocused(int position, View card) {
         lastFocused = position;
         lastFocusedKey = adapter.keyAt(position);
-        // Focus restored before the first layout (cold start): the tile has no size yet, and the glass
-        // would be sized to 2*pad. Run again once the tile is laid out.
+        // Focus restored before the first layout (cold start): the tile has no size yet.
+        // Run again once the tile is laid out so hero positioning uses its real rect.
         if (card.getWidth() == 0) {
             card.post(() -> {
                 if (card.isFocused() && card.getWidth() > 0) onTileFocused(position, card);
@@ -1760,49 +1705,7 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
         Rect r = tileRect;
         r.set(0, 0, card.getWidth(), card.getHeight());
         root.offsetDescendantRectToMyCoords(card, r);
-        float pad = 6f * density;        // matches GlassView's glow inset
-        float scale = adapter.focusScale();
-        float w = card.getWidth() * scale + 2 * pad;
-        float h = card.getHeight() * scale + 2 * pad;
-        float x = r.exactCenterX() - w / 2f;
-        float y = r.exactCenterY() - h / 2f;
-
-        ViewGroup.LayoutParams lp = glass.getLayoutParams();
-        if (lp.width != (int) w || lp.height != (int) h || card.getWidth() != glassCardW) {
-            lp.width = (int) w;
-            lp.height = (int) h;
-            glass.setLayoutParams(lp);
-            // GlassView draws its slab inset by pad, i.e. exactly over the zoomed tile: same corners as the tile.
-            glass.setRadius(AppAdapter.cornerRadius(card.getWidth(), density) * scale);
-        }
-        glassCardW = card.getWidth();
-        glassTargetX = x;
-        glassTargetY = y;
-        // Cinematic shelf: the highlight glows in the dock app's colour, plain white in the grid (and on the dock with
-        // cinematic_white_focus). app_glow: every tile. In a single row every tile is the dock's kind.
-        boolean coloured = (appGlow || cinematic && !cinematicWhiteFocus && (singleRow || position < COLUMNS)) && !festive;
-        int accent = coloured ? adapter.ambientColorAt(position) : 0;
-        if ((cinematic || appGlow) && !festive && accent != glassAccent) {
-            glassAccent = accent;
-            glass.setAccent(accent);
-        }
-        if (!glassShown) {
-            springX.cancel();
-            springY.cancel();
-            glass.setTranslationX(x);
-            glass.setTranslationY(y);
-            if (animations && !reducedMotion) glass.animate().alpha(1f).setDuration(180).start();
-            else glass.setAlpha(1f);
-            glassShown = true;
-        } else if (!animations) {
-            springX.cancel();
-            springY.cancel();
-            glass.setTranslationX(x);
-            glass.setTranslationY(y);
-        } else {
-            springX.animateToFinalPosition(x - glassScrollShiftX);
-            springY.animateToFinalPosition(y - glassScrollShift);
-        }
+        float pad = 6f * density;
         View item = (View) card.getParent();
         if (dockRow && (singleRow || position < COLUMNS)) {
             // Dock: park it at the bottom of the screen and show the top shelf for this app. In a single row
@@ -1821,33 +1724,27 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
             // Below the dock (or in a plain grid) the glow follows the tile without the big name; letting it
             // fade out left the grid on plain black.
             showGlowOnly(position);
-            // Scroll just enough so the whole glass (not only the tile) is visible.
+            // Scroll just enough so the whole zoomed tile is visible.
             revealRect.set(0, -(int) pad * 2, item.getWidth(), item.getHeight() + (int) pad);
             grid.requestChildRectangleOnScreen(item, revealRect, reducedMotion);
         }
     }
 
-    /** Refits the glass to the focused holder once the grid layout and tile dimensions settle. */
-    private void refitGlass() {
+    /** Repositions the hero title once the dock layout and top padding settle. */
+    private void refitHero() {
         if (isDestroyed() || adapter.appCount() == 0) return;
         int pos = Math.max(0, Math.min(lastFocused, adapter.appCount() - 1));
         RecyclerView.ViewHolder vh = grid.findViewHolderForAdapterPosition(pos);
         View card = vh == null ? null : vh.itemView.findViewById(R.id.card);
         if (card == null || card.getWidth() <= 0 || !card.isFocused()) return;
-        float pad = 6f * density;
-        float scale = adapter.focusScale();
-        int w = (int) (card.getWidth() * scale + 2 * pad);
-        int h = (int) (card.getHeight() * scale + 2 * pad);
-        if (!glassShown || card.getWidth() != glassCardW || glass.getWidth() != w || glass.getHeight() != h) {
-            onTileFocused(pos, card);
-        }
+        onTileFocused(pos, card);
     }
 
     // ---- top shelf -------------------------------------------------------------------------------
 
     private void showHero(int position, float dockTopInRoot) {
         String label = adapter.labelAt(position);
-        int color = adapter.ambientColorAt(position);
+        int color = ambientGlow ? adapter.ambientColorAt(position) : 0;
         float y = dockTopInRoot - 14 * density - 26 * density - hero.getHeight();
         boolean changed = !label.contentEquals(heroName.getText());
         if (cinematic && heroArtAlpha > 0f) showHeroArt(position);
@@ -2098,7 +1995,6 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
      * name above the dock does not show (every grid tile has its name underneath).
      */
     private void showGlowOnly(int position) {
-        int color = adapter.ambientColorAt(position);
         stopAmbientAnimation();
         hero.animate().cancel();
         ambient.animate().cancel();
@@ -2107,6 +2003,7 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
         heroArt.setAlpha(0f);
         heroShown = false;
         if (!ambientGlow) return;
+        int color = adapter.ambientColorAt(position);
         if (!animations || reducedMotion) {
             setAmbient(color);
             ambient.setAlpha(1f);
@@ -2139,14 +2036,6 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
             ambient.setAlpha(0f);
             heroArt.setAlpha(0f);
         }
-    }
-
-    private void hideGlass() {
-        if (!glassShown) return;
-        glassShown = false;
-        glass.animate().cancel();
-        if (animations && !reducedMotion) glass.animate().alpha(0f).setDuration(160).start();
-        else glass.setAlpha(0f);
     }
 
     // ---- optional system stats (config.xml show_stats) --------------------------------------------

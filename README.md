@@ -5,7 +5,7 @@
 **An Apple&nbsp;TV&ndash;style home screen for Android&nbsp;TV and Google&nbsp;TV.**
 A glass dock, a full-screen apps grid, live wallpapers and 14 languages. No ads, no accounts.
 
-[![Version](https://img.shields.io/badge/version-Beta%200.9.18-7B61FF?style=flat-square)](launcher/app/build.gradle)
+[![Version](https://img.shields.io/badge/version-Beta%200.9.19-7B61FF?style=flat-square)](launcher/app/build.gradle)
 [![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](#requirements)
 [![Languages](https://img.shields.io/badge/languages-14-0A84FF?style=flat-square)](#languages)
 [![License](https://img.shields.io/badge/license-Apache%202.0-lightgrey?style=flat-square)](LICENSE)
@@ -138,4 +138,4 @@ goes wrong, open an issue with your TV model, Android version and a screenshot.
 
 ---
 
-<div align="center"><sub>liquidOS · version Beta 0.9.18 · made with care for the big screen</sub></div>
+<div align="center"><sub>liquidOS · version Beta 0.9.19 · made with care for the big screen</sub></div>

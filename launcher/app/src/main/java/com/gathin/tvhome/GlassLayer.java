@@ -96,6 +96,7 @@ final class GlassLayer {
     }
 
     /** The blur (the dock's "Blur intensity"), a little vibrancy, and with Liquid glass the edge refraction. */
+    @android.annotation.TargetApi(Build.VERSION_CODES.S)
     private static RenderEffect effect(Context ctx, float width, float height, float radius, boolean liquid, float edgeDp) {
         float density = ctx.getResources().getDisplayMetrics().density;
         ColorMatrix vibrancyMatrix = new ColorMatrix();

@@ -9,17 +9,21 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.content.res.Resources;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Outline;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
 import android.util.DisplayMetrics;
+import android.util.LruCache;
+import android.util.TypedValue;
 import android.view.KeyEvent;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -245,24 +249,119 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         setHasStableIds(true);
     }
 
+    /** Prepared tile list built on a background thread (or main thread), ready to apply on the UI thread. */
+    static final class Prepared {
+        final List<Entry> items;
+        final Set<String> leanbackPackages;
+        final int candidateCount, docked, emptySlots;
+
+        Prepared(List<Entry> items, Set<String> leanbackPackages, int candidateCount, int docked, int emptySlots) {
+            this.items = items;
+            this.leanbackPackages = leanbackPackages;
+            this.candidateCount = candidateCount;
+            this.docked = docked;
+            this.emptySlots = emptySlots;
+        }
+    }
+
+    private static final class CachedArt {
+        final String label;
+        final Drawable banner;
+        final Drawable icon;
+        final int bytes;
+
+        CachedArt(String label, Drawable banner, Drawable icon, int bytes) {
+            this.label = label;
+            this.banner = banner;
+            this.icon = icon;
+            this.bytes = bytes;
+        }
+    }
+
+    // Memory-capped artwork cache shared between Home and AppLibraryActivity (downsampled banners/icons).
+    // Always cloned via ConstantState.newDrawable() before binding so two ImageViews never share one callback.
+    private static LruCache<String, CachedArt> artCache;
+    /** Snapshot of Home's current dock entries so AppLibraryActivity can draw Frame 0 without blocking on PM. */
+    private static volatile List<Entry> sharedDockEntries = Collections.emptyList();
+
+    private static synchronized LruCache<String, CachedArt> artCache(Context ctx) {
+        if (artCache == null) {
+            android.app.ActivityManager am = ctx.getSystemService(android.app.ActivityManager.class);
+            boolean lowRam = am != null && am.isLowRamDevice();
+            int maxBytes = lowRam ? 4 * 1024 * 1024 : 8 * 1024 * 1024;
+            artCache = new LruCache<String, CachedArt>(maxBytes) {
+                @Override protected int sizeOf(String key, CachedArt value) {
+                    return Math.max(1024, value.bytes);
+                }
+            };
+        }
+        return artCache;
+    }
+
+    /** Clears cached app artwork (called on memory pressure or package changes). */
+    static synchronized void clearArtworkCache() {
+        if (artCache != null) artCache.evictAll();
+        sharedDockEntries = Collections.emptyList();
+    }
+
+    private static Drawable cloneDrawable(Drawable d, Resources res) {
+        if (d == null) return null;
+        Drawable.ConstantState cs = d.getConstantState();
+        return cs != null ? cs.newDrawable(res) : d;
+    }
+
+    private static int drawableBytes(Drawable d) {
+        if (d instanceof BitmapDrawable) {
+            Bitmap b = ((BitmapDrawable) d).getBitmap();
+            return b != null && !b.isRecycled() ? b.getAllocationByteCount() : 4096;
+        }
+        return 4096;
+    }
+
     /**
-     * Rebuilds the tiles. A shown module card stands in for every tile of its package (same component,
+     * Seeds AppLibraryActivity's first row from Home's already-loaded dock tiles (< 1 ms, zero PackageManager IPC)
+     * so the dock slide-up entrance starts immediately while the full catalogue loads on a background thread.
+     */
+    boolean seedFromHomeDock() {
+        List<Entry> src = sharedDockEntries;
+        if (src == null || src.isEmpty()) return false;
+        Resources res = ctx.getResources();
+        List<Entry> seeded = new ArrayList<>(Math.min(src.size(), dockSize));
+        for (int i = 0; i < src.size() && seeded.size() < dockSize; i++) {
+            Entry e = src.get(i);
+            if (e.kind != Entry.APP && e.kind != Entry.CARD) continue;
+            Entry copy = new Entry(e.kind, e.label, e.component,
+                    cloneDrawable(e.banner, res), cloneDrawable(e.icon, res), null, e.ambient);
+            seeded.add(copy);
+        }
+        if (seeded.isEmpty()) return false;
+        items.clear();
+        items.addAll(seeded);
+        docked = seeded.size();
+        emptySlots = 0;
+        notifyDataSetChanged();
+        return true;
+    }
+
+    /**
+     * Rebuilds the tiles synchronously. A shown module card stands in for every tile of its package (same component,
      * so focus follows it); hidden_apps wins over a card, and a card's package in dock_apps takes that slot.
      */
     void reload(List<Cards.Card> cards, List<ResolveInfo> leanback) {
+        apply(prepare(cards, leanback));
+    }
+
+    /** Builds the tile list and decodes downsampled artwork; safe to run on a background thread. */
+    Prepared prepare(List<Cards.Card> cards, List<ResolveInfo> leanback) {
+        final Map<String, Integer> ranksSnap = savedRanks;
+        final int dockedSnap = savedDocked;
+        final boolean reorderingSnap = reordering;
         PackageManager pm = ctx.getPackageManager();
         // The LEANBACK query is shared with the module-card check (MainActivity); copy it before adding
         // library apps so the caller's list stays as it was.
         List<ResolveInfo> found = new ArrayList<>(leanback);
         Set<String> tvPackages = new HashSet<>();
         for (ResolveInfo ri : found) if (ri.activityInfo != null) tvPackages.add(ri.activityInfo.packageName);
-        leanbackPackages = tvPackages;
-        // Local patch: every installed app is a candidate, on both screens now — Home (lockToDock) to let the
-        // dock auto-fill past dock_apps up to dockSize, and so the owner's own saved order (a drag-reorder in
-        // the library, AppLibraryActivity) can place any app there; the library screen as its whole catalogue,
-        // as it always was. The sort below (saved order, then dock_apps, then alphabetical) and, for lockToDock,
-        // the truncation after it decide which ones make the cut — a config dock_apps member always does
-        // (isDocked's favourites fallback).
         Set<String> seenPkgs = new HashSet<>(tvPackages);
         for (ResolveInfo ri : pm.queryIntentActivities(
                 new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)) {
@@ -270,56 +369,73 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         }
         Map<String, Cards.Card> cardByPkg = new HashMap<>();
         for (Cards.Card c : cards) cardByPkg.put(c.pkg, c);
-        // Local patch: custom names (library_names.txt) apply everywhere, Home's dock included — a rename
-        // follows the app regardless of lockToDock. The hidden set (library_hidden.txt) only ever matters to
-        // AppLibraryActivity's own catalogue; Home's lockToDock branch above already ignores it entirely.
         Map<String, String> customNames = LibraryNames.load(ctx);
         Set<String> hiddenLib = lockToDock ? Collections.emptySet() : LibraryApps.loadHidden(ctx);
-        List<Entry> fresh = new ArrayList<>();
-        Map<Entry, ResolveInfo> source = new java.util.IdentityHashMap<>();
-        // Some system apps declare two leanback entry points under one name (Sony's Timers & Clock on the
-        // BRAVIA VU31), which would show as two identical tiles: keep the first per package and label.
-        Set<String> seen = new HashSet<>();
+        LruCache<String, CachedArt> cache = artCache(ctx);
+        Resources res = ctx.getResources();
+
+        // Filter candidates first; on Home (lockToDock), if savedRanks / dock_apps / cards already fill dockSize,
+        // skip calling ri.loadLabel(pm) on the remaining 40-80 fallback apps that can never make the dock.
+        List<ResolveInfo> priority = new ArrayList<>();
+        List<ResolveInfo> fallback = new ArrayList<>();
+        Set<String> fallbackUniquePkgs = new HashSet<>();
         for (ResolveInfo ri : found) {
             if (ri.activityInfo == null) continue;
             String pkg = ri.activityInfo.packageName;
             if (pkg.equals(ctx.getPackageName()) || !ri.activityInfo.exported) continue;
             ComponentName component = new ComponentName(pkg, ri.activityInfo.name);
             if (lockToDock) {
-                // Local patch: hidden_apps still keeps an app off Home, same as off the library, unless it is an
-                // explicit dock_apps member (the owner asked for it by name, so it always shows regardless —
-                // #162's fillDock gap is moot the same way, there is never a gap it needs to fill from outside
-                // dock_apps any more). Who actually ends up in the dock itself — dock_apps, or whatever the
-                // owner last dragged there in the library — is the sort below and the truncation after it, not
-                // this filter: it only decides who is even a candidate.
                 if (!favourites.contains(pkg) && hidden.contains(pkg)) continue;
             } else if (hidden.contains(pkg) || (hiddenLib.contains(pkg) && !showHiddenLibraryApps)) {
-                // AppLibraryActivity's adapter: every app, dock-first, except hidden_apps' (config) and
-                // library_hidden.txt's (the "Hide app" tile action, Launcher settings' show-hidden choice)
-                // deliberate exclusions. Unlike Home it ignores the on-device added/removed history
-                // (LibraryApps) — a full catalogue, like the dialog this screen replaced used to query for itself.
                 continue;
             }
             Cards.Card card = cardByPkg.get(pkg);
-            if (card != null && !card.component.equals(component)) continue;   // the card stands in for this tile
-            // Same cleaner as the card prompt: an app label with a bidi override or line separator must not
-            // redraw the tile name as something else (#117). customNames (a library rename) wins over
-            // appLabels (config.xml/theme) — the owner's own explicit choice over a shipped default.
-            String label = card != null ? card.label : Cards.cleanLabel(
-                    customNames.containsKey(pkg) ? customNames.get(pkg)
-                            : appLabels.containsKey(pkg) ? appLabels.get(pkg) : String.valueOf(ri.loadLabel(pm)), pkg);
+            if (card != null && !card.component.equals(component)) continue;
+            boolean isPriority = !lockToDock
+                    || ranksSnap.containsKey(component.flattenToShortString())
+                    || favourites.contains(pkg)
+                    || card != null;
+            if (isPriority) priority.add(ri);
+            else {
+                fallback.add(ri);
+                fallbackUniquePkgs.add(pkg);
+            }
+        }
+        boolean skipFallbackLabels = lockToDock && priority.size() >= dockSize;
+        List<ResolveInfo> toLabel = skipFallbackLabels ? priority : found.isEmpty() ? priority : concat(priority, fallback);
+
+        List<Entry> fresh = new ArrayList<>();
+        Map<Entry, ResolveInfo> source = new java.util.IdentityHashMap<>();
+        Map<Entry, String> rawLabels = new java.util.IdentityHashMap<>();
+        Set<String> seen = new HashSet<>();
+        for (ResolveInfo ri : toLabel) {
+            String pkg = ri.activityInfo.packageName;
+            ComponentName component = new ComponentName(pkg, ri.activityInfo.name);
+            Cards.Card card = cardByPkg.get(pkg);
+            String artKey = component.flattenToShortString() + (uniformTiles ? "|u" : "|b");
+            CachedArt cached = cache.get(artKey);
+            String rawLabel = cached != null ? cached.label : null;
+            String label;
+            if (card != null) {
+                label = card.label;
+            } else if (customNames.containsKey(pkg)) {
+                label = Cards.cleanLabel(customNames.get(pkg), pkg);
+            } else if (appLabels.containsKey(pkg)) {
+                label = Cards.cleanLabel(appLabels.get(pkg), pkg);
+            } else {
+                if (rawLabel == null) rawLabel = Cards.cleanLabel(String.valueOf(ri.loadLabel(pm)), pkg);
+                label = rawLabel;
+            }
             if (!seen.add(pkg + '\n' + label)) continue;
-            // Banners and icons are loaded below, after the sort and the dock's truncation: of 40-60 installed
-            // apps Home shows 5-7, and each used to be decoded first (docs/perf-optimization-plan.md, #2).
             Entry entry = card != null
                     ? new Entry(Entry.CARD, label, component, null, null, card.caption, card.accent)
                     : new Entry(label, component, null, null);
             fresh.add(entry);
             source.put(entry, ri);
+            if (rawLabel != null) rawLabels.put(entry, rawLabel);
         }
         Collections.sort(fresh, (a, b) -> {
-            // The owner's own order first; tiles it does not know (new installs) follow by the rule below.
-            int saved = Order.compare(savedRanks, a.component.flattenToShortString(), b.component.flattenToShortString());
+            int saved = Order.compare(ranksSnap, a.component.flattenToShortString(), b.component.flattenToShortString());
             if (saved != 0) return saved;
             int fa = favourites.indexOf(a.pkg), fb = favourites.indexOf(b.pkg);
             if (fa >= 0 || fb >= 0) {
@@ -327,52 +443,95 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
                 if (fb < 0) return -1;
                 return Integer.compare(fa, fb);
             }
-            // Cards come right after the configured dock apps, before the alphabetical grid.
             boolean ca = a.kind == Entry.CARD, cb = b.kind == Entry.CARD;
             if (ca != cb) return ca ? -1 : 1;
             return a.label.compareToIgnoreCase(b.label);
         });
-        // Local patch: the dock is exactly dockSize places now, whatever "Apps per row" is set to (or fewer only
-        // if the device truly has fewer apps than that) — truncate the fully sorted catalogue instead of
-        // filtering it earlier, so dock_apps, the owner's own saved order (a drag-reorder in the library,
-        // AppLibraryActivity) and the alphabetical fallback all compete for the same dockSize slots. Truncating
-        // before the Default-home tile below, not after, keeps that tile outside the count it would otherwise
-        // be cut off by.
-        candidateCount = fresh.size();
+        int totalCandidates = fresh.size() + (skipFallbackLabels ? fallbackUniquePkgs.size() : 0);
         if (lockToDock && fresh.size() > dockSize) fresh.subList(dockSize, fresh.size()).clear();
         for (Entry entry : fresh) {
             ResolveInfo ri = source.get(entry);
-            // uniform_tiles draws the icon, so an app's banner is never loaded. A module card keeps its banner.
-            if (!(uniformTiles && entry.kind != Entry.CARD)) {
-                entry.banner = bundledBanner(appBanners.get(entry.pkg));
-                if (entry.banner == null) entry.banner = loadBanner(pm, ri);
+            String artKey = entry.component.flattenToShortString() + (uniformTiles ? "|u" : "|b");
+            String bundledName = appBanners.get(entry.pkg);
+            if (bundledName != null && !(uniformTiles && entry.kind != Entry.CARD)) {
+                entry.banner = bundledBanner(bundledName);
             }
-            // The icon is only drawn (and sampled for the glow) when there is no banner, so a tile with a
-            // banner skips loading and decoding it.
-            if (entry.banner == null) entry.icon = ri.loadIcon(pm);
+            CachedArt cached = entry.banner == null ? cache.get(artKey) : null;
+            if (cached != null) {
+                entry.banner = cloneDrawable(cached.banner, res);
+                entry.icon = cloneDrawable(cached.icon, res);
+            } else {
+                if (entry.banner == null && !(uniformTiles && entry.kind != Entry.CARD)) {
+                    entry.banner = loadBanner(pm, ri);
+                }
+                if (entry.banner == null) entry.icon = ri.loadIcon(pm);
+                if (bundledName == null) {
+                    int bytes = drawableBytes(entry.banner) + drawableBytes(entry.icon);
+                    cache.put(artKey, new CachedArt(rawLabels.get(entry), entry.banner, entry.icon, bytes));
+                    // Hand a fresh clone to the entry so cache keeps its own immutable template.
+                    entry.banner = cloneDrawable(entry.banner, res);
+                    entry.icon = cloneDrawable(entry.icon, res);
+                }
+            }
         }
-        // Retain the optional Default-home tile until dependent tile-ordering work is merged.
         if (showHomeSettings
                 && pm.resolveActivity(new Intent(Settings.ACTION_HOME_SETTINGS), 0) != null) {
             fresh.add(new Entry(Entry.HOME_SETTINGS, ctx.getString(R.string.home_settings),
                     new ComponentName(ctx, HomeSettingsActivity.class), null,
                     ctx.getDrawable(R.drawable.ic_home_settings), null, 0));
         }
+        int newDocked, newEmptySlots;
         if (lockToDock) {
-            docked = Math.min(fresh.size(), dockSize);
-            emptySlots = 0;
+            newDocked = Math.min(fresh.size(), dockSize);
+            newEmptySlots = 0;
         } else {
-            docked = 0;
-            while (docked < fresh.size() && isDocked(fresh.get(docked))) docked++;
-            emptySlots = dockRow && !reordering ? DockSlots.empty(docked, dockSize, fresh.size(), fillDock) : 0;
-            for (int i = 0; i < emptySlots; i++) {
-                fresh.add(docked + i, new Entry(Entry.EMPTY, "", new ComponentName(ctx, "empty-dock-slot-" + i),
+            newDocked = 0;
+            while (newDocked < fresh.size() && isDocked(fresh.get(newDocked), ranksSnap, dockedSnap)) newDocked++;
+            newEmptySlots = dockRow && !reorderingSnap ? DockSlots.empty(newDocked, dockSize, fresh.size(), fillDock) : 0;
+            for (int i = 0; i < newEmptySlots; i++) {
+                fresh.add(newDocked + i, new Entry(Entry.EMPTY, "", new ComponentName(ctx, "empty-dock-slot-" + i),
                         null, null, null, 0));
             }
         }
+        return new Prepared(fresh, tvPackages, totalCandidates, newDocked, newEmptySlots);
+    }
+
+    private static List<ResolveInfo> concat(List<ResolveInfo> a, List<ResolveInfo> b) {
+        if (b.isEmpty()) return a;
+        List<ResolveInfo> out = new ArrayList<>(a.size() + b.size());
+        out.addAll(a);
+        out.addAll(b);
+        return out;
+    }
+
+    /** Applies a {@link Prepared} tile list on the main thread, preserving a matching seeded dock prefix without flicker. */
+    void apply(Prepared p) {
+        leanbackPackages = p.leanbackPackages;
+        candidateCount = p.candidateCount;
+        docked = p.docked;
+        emptySlots = p.emptySlots;
+        if (lockToDock) sharedDockEntries = new ArrayList<>(p.items);
+        // If AppLibraryActivity seeded the exact dock prefix on Frame 0, append only the rows below it so
+        // the animating dock row isn't rebound or flashed mid-entrance.
+        if (!lockToDock && !items.isEmpty() && p.items.size() >= items.size() && samePrefix(items, p.items)) {
+            int oldSize = items.size();
+            if (p.items.size() > oldSize) {
+                items.addAll(p.items.subList(oldSize, p.items.size()));
+                notifyItemRangeInserted(oldSize, p.items.size() - oldSize);
+            }
+            return;
+        }
         items.clear();
-        items.addAll(fresh);
+        items.addAll(p.items);
         notifyDataSetChanged();
+    }
+
+    private static boolean samePrefix(List<Entry> prefix, List<Entry> full) {
+        for (int i = 0; i < prefix.size(); i++) {
+            Entry a = prefix.get(i), b = full.get(i);
+            if (a.kind != b.kind || !a.component.equals(b.component) || !a.label.equals(b.label)) return false;
+        }
+        return true;
     }
 
     /** How many apps there were before the dock took its dockSize (see reload). */
@@ -393,19 +552,76 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
     private Drawable loadBanner(PackageManager pm, ResolveInfo ri) {
         int id = ri.activityInfo.banner;
         if (id == 0) id = ri.activityInfo.applicationInfo.banner;
+        float screenDensity = ctx.getResources().getDisplayMetrics().density;
+        int maxW = Math.max(240, Math.round(DESIGN_W_DP * FOCUS_SCALE * screenDensity));
+        int maxH = Math.max(144, Math.round(maxW * DESIGN_H_DP / DESIGN_W_DP));
         Drawable banner = null;
         if (id != 0) {
             try {
                 Resources resources = pm.getResourcesForApplication(ri.activityInfo.applicationInfo);
                 // Keep at least xhdpi detail rather than downsampling artwork before the focus zoom.
                 int density = Math.max(DisplayMetrics.DENSITY_XHIGH, ctx.getResources().getDisplayMetrics().densityDpi);
-                banner = resources.getDrawableForDensity(id, density, null);
+                banner = decodeSampledBanner(resources, id, density, maxW, maxH);
+                if (banner == null) banner = resources.getDrawableForDensity(id, density, null);
             } catch (PackageManager.NameNotFoundException | Resources.NotFoundException ignored) {
             }
         }
         if (banner == null) banner = ri.activityInfo.loadBanner(pm);
         // A square "banner" counts as none: the tile shows the app's icon and name instead of a blur.
-        return banner != null && isBannerShaped(banner.getIntrinsicWidth(), banner.getIntrinsicHeight()) ? banner : null;
+        if (banner == null || !isBannerShaped(banner.getIntrinsicWidth(), banner.getIntrinsicHeight())) return null;
+        return downsampleBannerDrawable(banner, maxW, maxH);
+    }
+
+    /** Decodes oversized raster banners (e.g. 1280x720 / 1920x1080 PNG/WebP) directly with inSampleSize so low-RAM
+     *  TVs never allocate a multi-megabyte bitmap just to show a ~300px tile. Returns null for XML/9-patch/normal sizes. */
+    private Drawable decodeSampledBanner(Resources resources, int id, int density, int maxW, int maxH) {
+        try {
+            TypedValue tv = new TypedValue();
+            resources.getValueForDensity(id, density, tv, true);
+            CharSequence s = tv.string;
+            if (s == null) return null;
+            String path = s.toString().toLowerCase(java.util.Locale.ROOT);
+            boolean raster = (path.endsWith(".png") && !path.endsWith(".9.png"))
+                    || path.endsWith(".jpg") || path.endsWith(".jpeg") || path.endsWith(".webp");
+            if (!raster) return null;
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inJustDecodeBounds = true;
+            try (java.io.InputStream in = resources.openRawResource(id, tv)) {
+                BitmapFactory.decodeStream(in, null, opts);
+            }
+            int w = opts.outWidth, h = opts.outHeight;
+            if (w <= 0 || h <= 0) return null;
+            if (!isBannerShaped(w, h)) return null;
+            int sample = 1;
+            while (w / (sample * 2) >= maxW && h / (sample * 2) >= maxH) sample *= 2;
+            if (sample <= 1) return null;   // normal size: let getDrawableForDensity handle it
+            opts.inJustDecodeBounds = false;
+            opts.inSampleSize = sample;
+            Bitmap bmp;
+            try (java.io.InputStream in = resources.openRawResource(id, tv)) {
+                bmp = BitmapFactory.decodeStream(in, null, opts);
+            }
+            return bmp != null ? new BitmapDrawable(ctx.getResources(), bmp) : null;
+        } catch (Exception | OutOfMemoryError ignored) {
+            return null;
+        }
+    }
+
+    /** Scales down a BitmapDrawable whose bitmap is still significantly larger than the zoomed tile size. */
+    private Drawable downsampleBannerDrawable(Drawable banner, int maxW, int maxH) {
+        if (!(banner instanceof BitmapDrawable)) return banner;
+        Bitmap bmp = ((BitmapDrawable) banner).getBitmap();
+        if (bmp == null || bmp.isRecycled()) return banner;
+        int w = bmp.getWidth(), h = bmp.getHeight();
+        if (w <= maxW * 1.25f && h <= maxH * 1.25f) return banner;
+        float scale = Math.min((float) maxW / w, (float) maxH / h);
+        int tw = Math.max(1, Math.round(w * scale)), th = Math.max(1, Math.round(h * scale));
+        try {
+            Bitmap scaled = Bitmap.createScaledBitmap(bmp, tw, th, true);
+            return new BitmapDrawable(ctx.getResources(), scaled);
+        } catch (OutOfMemoryError ignored) {
+            return banner;
+        }
     }
 
     /**
@@ -490,7 +706,7 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         }
         h.card.setVisibility(View.VISIBLE);
         h.card.setFocusable(true);
-        h.card.setElevation(tileShadow ? 12f * ctx.getResources().getDisplayMetrics().density : 0f);
+        h.card.setElevation(tileShadow ? 12f * h.density : 0f);
         h.name.setText(e.name);
         // The dock has no labels, unless always_show_names asks for them (DockDecoration then makes room in the band).
         // In a single row every tile is the dock's kind: the big title above names it.
@@ -632,10 +848,10 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
      * A tile in the dock: one of the first savedDocked tiles of the saved order when one was recorded, so an app
      * the owner moved into the dock stays there (#499); else a dock_apps entry.
      */
-    private boolean isDocked(Entry e) {
-        if (savedDocked < 0) return favourites.contains(e.pkg);
-        Integer rank = savedRanks.get(e.component.flattenToShortString());
-        return rank != null && rank < savedDocked;
+    private boolean isDocked(Entry e, Map<String, Integer> ranks, int dockedCount) {
+        if (dockedCount < 0) return favourites.contains(e.pkg);
+        Integer rank = ranks.get(e.component.flattenToShortString());
+        return rank != null && rank < dockedCount;
     }
 
     /** Reorder mode on or off; takes effect at the next reload() (empty dock slots are left out while on). */
@@ -928,38 +1144,14 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         return tileRadiusPx;
     }
 
-    /** The focused tile's edge light: an inner glow (a wide, blurred white stroke on the edge, clipped to the tile, so
-     *  the light fades inwards like Photoshop's Inner Glow; Android 9+) under a 1dp rim. Both are bright at the top
-     *  left and fade towards the bottom right, along a 60 degree line (the unscaled tile; the focus zoom grows them). */
-    /** Comparison switch: the inner glow as an AGSL shader (Android 13+, distance to the rounded edge) instead of the
-     *  blurred stroke. Older versions always use the blurred stroke. */
-    static final boolean GLOW_SHADER = true;
-
-    /** The glow as AGSL: brightness from the distance to the tile's rounded edge, falling off over {@code depth}, scaled
-     *  along the 60 degree line by four stops (alpha at 0, 35, 75 and 100%). */
-    private static final String GLOW_AGSL = ""
-            + "uniform float2 center;\n"
-            + "uniform float2 halfSize;\n"
-            + "uniform float radius;\n"
-            + "uniform float depth;\n"
-            + "uniform float falloff;\n"
-            + "uniform float2 dir;\n"
-            + "uniform float reach;\n"
-            + "uniform float4 stops;\n"
-            + "half4 main(float2 fragCoord) {\n"
-            + "    float2 p = fragCoord - center;\n"
-            + "    float2 q = abs(p) - halfSize + radius;\n"
-            + "    float d = -(length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius);\n"   // px inside the edge
-            + "    if (d < 0.0) return half4(0.0);\n"
-            + "    float t = 1.0 - clamp(d / depth, 0.0, 1.0);\n"
-            + "    float glow = pow(t, falloff);\n"
-            + "    float g = clamp(dot(p, dir) / reach * 0.5 + 0.5, 0.0, 1.0);\n"
-            + "    float a = g < 0.35 ? mix(stops.x, stops.y, g / 0.35)\n"
-            + "            : g < 0.75 ? mix(stops.y, stops.z, (g - 0.35) / 0.4)\n"
-            + "            : mix(stops.z, stops.w, (g - 0.75) / 0.25);\n"
-            + "    float v = glow * a;\n"
-            + "    return half4(v, v, v, v);\n"   // premultiplied white
-            + "}\n";
+    /** The focused tile's edge light: a pre-baked inner glow (one shared bitmap for the grid's tile size, matching the
+     *  rounded-edge falloff along a 60 degree line) under a 1dp gradient rim. Pre-baking removes BlurMaskFilter +
+     *  clipPath on Android 9-12 and per-ViewHolder RuntimeShader compilation/overdraw on Android 13+, while keeping
+     *  the exact same look across all Android versions. */
+    private static final float RIM_DX = (float) Math.cos(Math.toRadians(60));
+    private static final float RIM_DY = (float) Math.sin(Math.toRadians(60));
+    private static final int[] RIM_STROKE_COLORS = {0x7AFFFFFF, 0x0DFFFFFF, 0x00FFFFFF, 0x33FFFFFF};
+    private static final float[] RIM_STROKE_STOPS = {0f, 0.35f, 0.75f, 1f};
 
     /** Monochrome's outline: one 1dp stroke in GlassRim.SOLID (white, 15%), nothing else. */
     private static final class PlainRimDrawable extends android.graphics.drawable.Drawable {
@@ -990,18 +1182,17 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
     }
 
     private static final class RimDrawable extends android.graphics.drawable.Drawable {
-        private final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
-        private final android.graphics.Paint glow = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
-        private final android.graphics.RectF rect = new android.graphics.RectF();
-        private final android.graphics.RectF edge = new android.graphics.RectF();
-        private final android.graphics.Path clip = new android.graphics.Path();
-        private final float stroke;
-        private final boolean hasGlow = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P;
-        private final boolean useShader = GLOW_SHADER && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU;
-        private final float density;
-        private android.graphics.RuntimeShader glowShader;
+        // Shared across every tile in the grid: all tiles have one layout size, so one ~135 KB bitmap serves them all.
+        private static Bitmap cachedGlow;
+        private static int cachedGlowW, cachedGlowH, cachedGlowRadiusKey, cachedGlowDensityKey;
 
+        private final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.Paint glowPaint = new android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG);
+        private final android.graphics.RectF rect = new android.graphics.RectF();
+        private final float stroke;
+        private final float density;
         private final boolean strokeOnly;
+        private int shaderL = Integer.MIN_VALUE, shaderT, shaderR, shaderB;
 
         RimDrawable(float density, boolean strokeOnly) {
             this.density = density;
@@ -1009,18 +1200,64 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
             stroke = 1f * density;
             paint.setStyle(android.graphics.Paint.Style.STROKE);
             paint.setStrokeWidth(stroke);
-            glow.setStyle(android.graphics.Paint.Style.STROKE);
-            glow.setStrokeWidth(2f * density);
-            if (hasGlow) glow.setMaskFilter(new android.graphics.BlurMaskFilter(5f * density, android.graphics.BlurMaskFilter.Blur.NORMAL));
         }
 
-        private android.graphics.LinearGradient gradient(android.graphics.Rect b, int[] colors) {
-            double angle = Math.toRadians(60);   // measured from the horizontal, downwards
-            float dx = (float) Math.cos(angle), dy = (float) Math.sin(angle);
-            float cx = b.exactCenterX(), cy = b.exactCenterY();
-            float reach = (b.width() * Math.abs(dx) + b.height() * Math.abs(dy)) / 2f;   // the line spans the whole tile
-            return new android.graphics.LinearGradient(cx - dx * reach, cy - dy * reach, cx + dx * reach, cy + dy * reach,
-                    colors, new float[]{0f, 0.35f, 0.75f, 1f}, android.graphics.Shader.TileMode.CLAMP);
+        private static Bitmap glowBitmap(int w, int h, float radius, float density) {
+            if (w <= 0 || h <= 0) return null;
+            int radKey = Math.round(radius * 10f);
+            int densKey = Math.round(density * 100f);
+            if (cachedGlow != null && !cachedGlow.isRecycled() && cachedGlowW == w && cachedGlowH == h
+                    && cachedGlowRadiusKey == radKey && cachedGlowDensityKey == densKey) {
+                return cachedGlow;
+            }
+            float halfW = w * 0.5f, halfH = h * 0.5f;
+            float rad = Math.max(0f, Math.min(radius, Math.min(halfW, halfH)));
+            float depth = 6f * density;
+            if (depth <= 0f) return null;
+            float reach = w * Math.abs(RIM_DX) + h * Math.abs(RIM_DY);
+            if (reach <= 0f) return null;
+            float invReachHalf = 0.5f / reach;
+            float innerX = halfW - rad, innerY = halfH - rad;
+            int[] pixels = new int[w * h];
+            for (int y = 0; y < h; y++) {
+                float py = y + 0.5f - halfH;
+                float ay = Math.abs(py);
+                float qy = ay - innerY;
+                float my = Math.max(qy, 0f);
+                float my2 = my * my;
+                int row = y * w;
+                for (int x = 0; x < w; x++) {
+                    float px = x + 0.5f - halfW;
+                    float ax = Math.abs(px);
+                    float qx = ax - innerX;
+                    float d;
+                    if (qx <= 0f && qy <= 0f) {
+                        d = rad - Math.max(qx, qy);
+                    } else {
+                        float mx = Math.max(qx, 0f);
+                        d = (mx == 0f || my == 0f) ? rad - (mx + my) : rad - (float) Math.sqrt(mx * mx + my2);
+                    }
+                    if (d < 0f || d >= depth) continue;
+                    float t = 1f - d / depth;
+                    float glow = t * t;
+                    float g = (px * RIM_DX + py * RIM_DY) * invReachHalf + 0.5f;
+                    if (g < 0f) g = 0f;
+                    else if (g > 1f) g = 1f;
+                    float a = g < 0.35f ? 0.40f + (0.10f - 0.40f) * (g / 0.35f)
+                            : g < 0.75f ? 0.10f * (1f - (g - 0.35f) / 0.40f)
+                            : 0.20f * ((g - 0.75f) / 0.25f);
+                    int alpha = Math.round(glow * a * 255f);
+                    if (alpha > 0) pixels[row + x] = (Math.min(255, alpha) << 24) | 0x00FFFFFF;
+                }
+            }
+            Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            bmp.setPixels(pixels, 0, w, 0, 0, w, h);
+            cachedGlow = bmp;
+            cachedGlowW = w;
+            cachedGlowH = h;
+            cachedGlowRadiusKey = radKey;
+            cachedGlowDensityKey = densKey;
+            return bmp;
         }
 
         @Override
@@ -1028,52 +1265,38 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
             android.graphics.Rect b = getBounds();
             if (b.isEmpty()) return;
             float radius = cornerRadius(b.width(), 1f);
-            if (strokeOnly) {
-                // the gradient stroke below is all there is: no glow, no shader
-            } else if (useShader) {
-                drawShaderGlow(canvas, b, radius);
-            } else if (hasGlow) {
-                edge.set(b.left, b.top, b.right, b.bottom);
-                clip.rewind();
-                clip.addRoundRect(edge, radius, radius, android.graphics.Path.Direction.CW);
-                glow.setShader(gradient(b, new int[]{0x66FFFFFF, 0x1AFFFFFF, 0x00FFFFFF, 0x33FFFFFF}));
-                int saved = canvas.save();
-                canvas.clipPath(clip);
-                canvas.drawRoundRect(edge, radius, radius, glow);
-                canvas.restoreToCount(saved);
+            if (!strokeOnly) {
+                Bitmap glow = glowBitmap(b.width(), b.height(), radius, density);
+                if (glow != null) canvas.drawBitmap(glow, b.left, b.top, glowPaint);
+            }
+            if (b.left != shaderL || b.top != shaderT || b.right != shaderR || b.bottom != shaderB) {
+                float cx = b.exactCenterX(), cy = b.exactCenterY();
+                float reach = (b.width() * Math.abs(RIM_DX) + b.height() * Math.abs(RIM_DY)) / 2f;
+                paint.setShader(new android.graphics.LinearGradient(
+                        cx - RIM_DX * reach, cy - RIM_DY * reach, cx + RIM_DX * reach, cy + RIM_DY * reach,
+                        RIM_STROKE_COLORS, RIM_STROKE_STOPS, android.graphics.Shader.TileMode.CLAMP));
+                shaderL = b.left;
+                shaderT = b.top;
+                shaderR = b.right;
+                shaderB = b.bottom;
             }
             float half = stroke / 2f;
             rect.set(b.left + half, b.top + half, b.right - half, b.bottom - half);
-            paint.setShader(gradient(b, new int[]{0x7AFFFFFF, 0x0DFFFFFF, 0x00FFFFFF, 0x33FFFFFF}));
             float r = Math.max(0f, radius - half);
             canvas.drawRoundRect(rect, r, r, paint);
         }
 
-        @android.annotation.TargetApi(Build.VERSION_CODES.TIRAMISU)
-        private void drawShaderGlow(android.graphics.Canvas canvas, android.graphics.Rect b, float radius) {
-            if (glowShader == null) glowShader = new android.graphics.RuntimeShader(GLOW_AGSL);
-            double angle = Math.toRadians(60);
-            float dx = (float) Math.cos(angle), dy = (float) Math.sin(angle);
-            glowShader.setFloatUniform("center", b.exactCenterX(), b.exactCenterY());
-            glowShader.setFloatUniform("halfSize", b.width() / 2f, b.height() / 2f);
-            glowShader.setFloatUniform("radius", radius);
-            glowShader.setFloatUniform("depth", 6f * density);      // how far the light reaches in
-            glowShader.setFloatUniform("falloff", 2f);              // 1 = linear, higher = tighter to the edge
-            glowShader.setFloatUniform("dir", dx, dy);
-            glowShader.setFloatUniform("reach", b.width() * Math.abs(dx) + b.height() * Math.abs(dy));
-            glowShader.setFloatUniform("stops", 0.40f, 0.10f, 0f, 0.20f);
-            shaderPaint.setShader(glowShader);
-            canvas.drawRoundRect(b.left, b.top, b.right, b.bottom, radius, radius, shaderPaint);
-        }
-
-        private final android.graphics.Paint shaderPaint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
-
-        @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); glow.setAlpha(alpha); shaderPaint.setAlpha(alpha); }
-        @Override public void setColorFilter(android.graphics.ColorFilter filter) { paint.setColorFilter(filter); glow.setColorFilter(filter); }
+        @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); glowPaint.setAlpha(alpha); }
+        @Override public void setColorFilter(android.graphics.ColorFilter filter) { paint.setColorFilter(filter); glowPaint.setColorFilter(filter); }
         @Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
     }
 
     static final class Holder extends RecyclerView.ViewHolder {
+        private static final DecelerateInterpolator DECEL_REDUCED = new DecelerateInterpolator();
+        private static final DecelerateInterpolator DECEL_FOCUS = new DecelerateInterpolator(1.5f);
+        private static final OvershootInterpolator OVERSHOOT_FOCUS = new OvershootInterpolator(1.6f);
+        private static final OvershootInterpolator OVERSHOOT_UNFOCUS = new OvershootInterpolator(0f);
+
         final View card;
         /** item_app.xml's tile_bg: the dark card behind an icon tile, or behind a banner that has transparent parts. */
         final Drawable cardBackground;
@@ -1081,6 +1304,7 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         final ImageView icon;
         final TextView label;
         final TextView name;
+        final float density;
         final boolean animations;
         final boolean reducedMotion;
         /** Alpha of the name while the tile is not focused (always_show_names). */
@@ -1102,6 +1326,7 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
             this.overshoot = overshoot;
 
             final float density = v.getResources().getDisplayMetrics().density;
+            this.density = density;
             card.setOutlineProvider(new ViewOutlineProvider() {
                 @Override
                 public void getOutline(View view, Outline outline) {
@@ -1135,7 +1360,8 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
             card.setOnFocusChangeListener((view, focused) -> {
                 view.animate().cancel();
                 banner.animate().cancel();
-                name.animate().cancel();
+                boolean showName = name.getVisibility() == View.VISIBLE;
+                if (showName) name.animate().cancel();
                 float s = focused ? FOCUS_SCALE : REST_SCALE;   // with animations off the zoom is the same, just instant
                 if (!animations) {
                     view.setScaleX(s);
@@ -1144,8 +1370,10 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
                     view.setTranslationZ(0f);
                     banner.setScaleX(1f);
                     banner.setScaleY(1f);
-                    name.setAlpha(focused ? 1f : restNameAlpha);
-                    name.setTranslationY(focused ? density * 4f : -density * 6f);   // where the animated slide ends
+                    if (showName) {
+                        name.setAlpha(focused ? 1f : restNameAlpha);
+                        name.setTranslationY(focused ? density * 4f : -density * 6f);   // where the animated slide ends
+                    }
                 } else if (reducedMotion) {
                     // A short zoom with no hardware layer: building a layer for so short an animation costs more
                     // frames than it saves. The name just appears instead of fading.
@@ -1153,24 +1381,28 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
                             .translationY(0f)
                             .translationZ(0f)
                             .setDuration(focused ? Motion.REDUCED_MS : 60)
-                            .setInterpolator(new DecelerateInterpolator())
+                            .setInterpolator(DECEL_REDUCED)
                             .start();
-                    name.setAlpha(focused ? 1f : restNameAlpha);
-                    // Same place as the full motion's slide ends: the layout's -6dp is only its starting point, and
-                    // left there the name overlaps the zoomed tile.
-                    // Only on focus: snapping it back to -6dp while it fades out would jump it up over the tile.
-                    if (focused) name.setTranslationY(density * 4f);
+                    if (showName) {
+                        name.setAlpha(focused ? 1f : restNameAlpha);
+                        // Same place as the full motion's slide ends: the layout's -6dp is only its starting point, and
+                        // left there the name overlaps the zoomed tile.
+                        // Only on focus: snapping it back to -6dp while it fades out would jump it up over the tile.
+                        if (focused) name.setTranslationY(density * 4f);
+                    }
                 } else {
                     view.animate().scaleX(s).scaleY(s)
                             .translationY(0f)
                             .translationZ(0f)
                             .setDuration(focused ? 260 : 180)
-                            .setInterpolator(focused && !overshoot ? new DecelerateInterpolator(1.5f)
-                                    : new OvershootInterpolator(focused ? 1.6f : 0f))
+                            .setInterpolator(focused && !overshoot ? DECEL_FOCUS
+                                    : focused ? OVERSHOOT_FOCUS : OVERSHOOT_UNFOCUS)
                             .start();   // no withLayer(): two hardware layers per key press cost more than they save (perf plan #7)
-                    name.animate().alpha(focused ? 1f : restNameAlpha)
-                            .translationY(focused ? density * 4f : -density * 6f)
-                            .setDuration(220).start();
+                    if (showName) {
+                        name.animate().alpha(focused ? 1f : restNameAlpha)
+                                .translationY(focused ? density * 4f : -density * 6f)
+                                .setDuration(220).start();
+                    }
                 }
                 int pos = getBindingAdapterPosition();
                 if (focused && listener != null && pos != RecyclerView.NO_POSITION) {

@@ -131,7 +131,7 @@
     <string name="settings_title">Écran d’accueil</string>
     <string name="settings_back">Retour</string>
     <string name="columns_desc">Combien d’apps tiennent dans une rangée de l’écran d’accueil.</string>
-    <string name="dock_opacity_desc">Opacité du panneau du dock. 0 % est totalement transparent.</string>
+    <string name="dock_opacity_desc" formatted="false">Opacité du panneau du dock. 0 % est totalement transparent.</string>
     <string name="dock_blur_desc">Intensité du flou du fond d’écran derrière le dock.</string>
     <string name="wallpapers_github">Télécharger des fonds d’écran depuis GitHub</string>
     <string name="dl_connecting">Connexion…</string>
@@ -224,7 +224,7 @@
     <string name="menu_edge_label">Taille du bord des menus</string>
     <string name="menu_edge_desc">Largeur du bord réfractant du menu des tuiles, du panneau rapide et du bouton avec l’horloge et l’avatar avec le thème Verre liquide.</string>
     <string name="menu_opacity_label">Opacité des menus</string>
-    <string name="menu_opacity_desc">Opacité des panneaux des menus : menu des tuiles, panneau rapide, bouton avec l’horloge et l’avatar. 0 % est totalement transparent.</string>
+    <string name="menu_opacity_desc" formatted="false">Opacité des panneaux des menus : menu des tuiles, panneau rapide, bouton avec l’horloge et l’avatar. 0 % est totalement transparent.</string>
     <string name="dock_shift_label">Décalage des pixels du dock</string>
     <string name="dock_shift_desc">De combien le thème Verre liquide décale les pixels au bord du dock.</string>
     <string name="menu_shift_label">Décalage des pixels des menus</string>

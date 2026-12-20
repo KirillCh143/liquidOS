@@ -79,7 +79,7 @@ final class GlisseBake {
     private static int clamp(int v) { return v < 0 ? 0 : Math.min(v, 255); }
 
     /** One running-sum box blur pass along rows (horizontal) or columns, edges clamped. */
-    private static void boxBlur(int[] px, int w, int h, int r, boolean horizontal) {
+    static void boxBlur(int[] px, int w, int h, int r, boolean horizontal) {
         int length = horizontal ? w : h, lines = horizontal ? h : w, stride = horizontal ? 1 : w;
         int[] line = new int[length];
         int window = 2 * r + 1;

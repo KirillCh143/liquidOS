@@ -45,10 +45,11 @@
          flat white band. -->
     <ImageView
         android:id="@+id/dockGlass"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:scaleType="centerCrop"
+        android:layout_width="1dp"
+        android:layout_height="1dp"
+        android:scaleType="matrix"
         android:alpha="0"
+        android:visibility="invisible"
         android:importantForAccessibility="no" />
 
     <androidx.recyclerview.widget.RecyclerView

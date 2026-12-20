@@ -58,6 +58,16 @@ final class RecentApps {
         return worker;
     }
 
+    /** Shared serial background worker so record/remove/list run in order off the accessibility main thread. */
+    static Handler bgWorker() {
+        return worker();
+    }
+
+    /** Clears cached launchable flags (called when packages change). */
+    static void clearCache() {
+        launchableCache.clear();
+    }
+
     private RecentApps(AccessibilityService service) {
         this.service = service;
     }
@@ -131,18 +141,32 @@ final class RecentApps {
     }
 
     static void remove(Context ctx, String pkg) {
-        synchronized (RecentApps.class) {
-            List<String> order = read(ctx);
-            order.remove(pkg);
-            write(ctx, order);
-        }
         if (pkg.equals(lastRecorded)) lastRecorded = "";
+        final Context app = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
+        worker().post(() -> {
+            synchronized (RecentApps.class) {
+                List<String> order = read(app);
+                order.remove(pkg);
+                write(app, order);
+            }
+        });
     }
 
-    /** Recent packages, newest first, that can still be opened. */
+    /** Recent packages, newest first, that can still be opened (reuses launchableCache to skip repeated PM IPCs). */
     static List<String> list(Context ctx) {
+        List<String> raw;
+        synchronized (RecentApps.class) {
+            raw = read(ctx);
+        }
         List<String> out = new ArrayList<>();
-        for (String pkg : read(ctx)) if (launchable(ctx, pkg)) out.add(pkg);
+        for (String pkg : raw) {
+            Boolean ok = launchableCache.get(pkg);
+            if (ok == null) {
+                ok = launchable(ctx, pkg);
+                launchableCache.put(pkg, ok);
+            }
+            if (ok) out.add(pkg);
+        }
         return out;
     }
 

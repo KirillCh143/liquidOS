@@ -88,30 +88,33 @@ public class AppLibraryActivity extends UiActivity implements AppAdapter.TileLis
     private RecyclerView grid;
     private AppAdapter adapter;
     private FrameLayout root;
-    private GlassView glass;
     private ImageView wallpaperSharp, wallpaperBlur;
     /** The wallpaper behind the grid, kept for the tile menu's glass layer. */
     private Bitmap wallpaperBitmap;
     private View scrim;
-    /** Local patch: the dock's own blurred/liquid-glass layer (setUpDockGlass), matching Home's dock look —
-     *  null content until loadWallpaper decodes a bitmap, inert (no RenderEffect) below API 31 or dock_backdrop
-     *  "color". */
+    /** Local patch: the dock's own blurred/liquid-glass layer (setUpDockGlass), sized to the dock band itself
+     *  and backed by the shared 1/8-scale pre-blurred wallpaper — no 36dp RenderEffect blur and no RenderEffect
+     *  rebuild during scroll. Inert when dock_backdrop is "color". */
     private ImageView dockGlass;
     private final RectF dockGlassRect = new RectF();
     private float dockGlassRadius;
-    /** The vibrancy+blur RenderEffect alone, rebuilt into a fresh chain with dockLiquidShader on every mask
-     *  move (refreshDockGlass) — see WallpaperPlayer.blurEffectBase for why the chain is rebuilt, not mutated. */
-    private RenderEffect dockBlurEffectBase;
+    private int dockGlassW, dockGlassH, dockBaseX, dockBaseY;
+    private final android.graphics.Matrix dockGlassMatrix = new android.graphics.Matrix();
+    private final int[] gridLoc = new int[2], rootLoc = new int[2];
     /** Null when dock_backdrop isn't "liquid", below API 33, or the shader failed to compile on this device. */
     private RuntimeShader dockLiquidShader;
     private int columns;
     private boolean rtl;
     private float density;
-    private boolean glassShown;
     private int homeDockY;
     private boolean exiting;
     private Config cfg;
     private List<ResolveInfo> leanback;
+    private int packageSequence;
+    private final java.util.concurrent.ExecutorService loader = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private int loadGeneration;
+    private boolean userMovedFocus;
+    private boolean entranceStarted;
     /** Local patch: apps hidden by the "Hide app" tile action (LibraryApps.loadHidden), kept in sync in-place
      *  so showActions doesn't need to re-read the file on every long press. */
     private Set<String> hiddenSet;
@@ -141,7 +144,9 @@ public class AppLibraryActivity extends UiActivity implements AppAdapter.TileLis
         rtl = getResources().getBoolean(R.bool.rtl_app_grid);
         density = getResources().getDisplayMetrics().density;
         root = findViewById(R.id.root);
-        glass = findViewById(R.id.glass);
+        // GlassView draws nothing now (onDraw is empty); keep it GONE so it never participates in layout or animations.
+        View glass = findViewById(R.id.glass);
+        if (glass != null) glass.setVisibility(View.GONE);
         wallpaperSharp = findViewById(R.id.wallpaperSharp);
         wallpaperBlur = findViewById(R.id.wallpaperBlur);
         scrim = findViewById(R.id.scrim);
@@ -160,31 +165,53 @@ public class AppLibraryActivity extends UiActivity implements AppAdapter.TileLis
         grid.setItemAnimator(null);
         // Same band look as Home's own dock (opacity and light-glass gating both read from cfg), so switching
         // dock_opacity or dock_backdrop in Launcher settings carries over to this screen too.
-        boolean dockGlassReady = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-                && !Config.BACKDROP_COLOR.equals(cfg.dockBackdrop);
-        // Local patch: the rect is grid's resting (translationY 0) position, with its own current translationY
-        // subtracted back out — DockDecoration.onDraw only fires on an actual relayout, not on every frame of
-        // the hardware translationY slide (runEntrance/runExit), so a rect that included whatever translationY
-        // happened to be live at that one draw would stay stuck there for the whole animation. dockGlass instead
-        // gets the same translationY as grid, every frame, for free (see runEntrance/runExit), so this fixed
-        // rect is all it ever needs.
+        boolean dockGlassReady = !Config.BACKDROP_COLOR.equals(cfg.dockBackdrop) && dockGlass.getDrawable() != null;
         DockDecoration.MaskListener dockMask = dockGlassReady ? (left, top, right, bottom, radius) -> {
-            int[] gridLoc = new int[2];
+            if (right <= left || bottom <= top) {
+                if (!dockGlassRect.isEmpty()) {
+                    dockGlassRect.setEmpty();
+                    dockGlass.setVisibility(View.INVISIBLE);
+                }
+                return;
+            }
             grid.getLocationInWindow(gridLoc);
-            int[] rootLoc = new int[2];
             root.getLocationInWindow(rootLoc);
             float dx = gridLoc[0] - rootLoc[0], dy = (gridLoc[1] - rootLoc[1]) - grid.getTranslationY();
-            // DockDecoration reports after every draw, and the entrance's fade of the tiles below the dock draws
-            // the grid every frame: the same rect again must not rebuild the full-screen RenderEffect each time,
-            // which could leave a frame without it (a flash as the library opens) and re-ran the blur on a weak
-            // GPU (docs/perf-optimization-plan.md, #5).
-            if (radius == dockGlassRadius && dockGlassRect.left == left + dx && dockGlassRect.top == top + dy
-                    && dockGlassRect.right == right + dx && dockGlassRect.bottom == bottom + dy) return;
-            dockGlassRect.set(left + dx, top + dy, right + dx, bottom + dy);
+            float l = left + dx, t = top + dy, r = right + dx, b = bottom + dy;
+            if (radius == dockGlassRadius && dockGlassRect.left == l && dockGlassRect.top == t
+                    && dockGlassRect.right == r && dockGlassRect.bottom == b) return;
+            dockGlassRect.set(l, t, r, b);
+            int w = Math.max(1, Math.round(r - l)), h = Math.max(1, Math.round(b - t));
+            int x = Math.round(l), y = Math.round(t);
+            boolean sizeOrRadiusChanged = w != dockGlassW || h != dockGlassH || radius != dockGlassRadius;
             dockGlassRadius = radius;
-            refreshDockGlass();
-            dockGlass.invalidateOutline();
-            dockGlass.invalidate();
+            if (sizeOrRadiusChanged) {
+                dockGlassW = w;
+                dockGlassH = h;
+                dockBaseX = x;
+                dockBaseY = y;
+                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) dockGlass.getLayoutParams();
+                if (lp.width != w || lp.height != h || lp.leftMargin != x || lp.topMargin != y) {
+                    lp.width = w;
+                    lp.height = h;
+                    lp.leftMargin = x;
+                    lp.topMargin = y;
+                    dockGlass.setLayoutParams(lp);
+                }
+                if (grid.getTranslationY() == 0f) {
+                    dockGlass.setTranslationX(0f);
+                    dockGlass.setTranslationY(0f);
+                }
+                refreshDockGlass(w, h, radius);
+                dockGlass.invalidateOutline();
+            } else {
+                // Scroll only changes the dock's vertical position: move via translationY and shift the wallpaper
+                // matrix — no requestLayout(), no invalidateOutline(), and no RenderEffect rebuild per scroll frame.
+                dockGlass.setTranslationX(x - dockBaseX);
+                if (grid.getTranslationY() == 0f) dockGlass.setTranslationY(y - dockBaseY);
+            }
+            applyDockGlassMatrix(x, y);
+            if (dockGlass.getVisibility() != View.VISIBLE) dockGlass.setVisibility(View.VISIBLE);
         } : null;
         if (cfg.dockRow) {
             DockDecoration dockDecoration = new DockDecoration(columns, density, false, cfg.alwaysShowNames,
@@ -194,7 +221,8 @@ public class AppLibraryActivity extends UiActivity implements AppAdapter.TileLis
             dockDecoration.setSolidRim(Config.BACKDROP_COLOR.equals(cfg.dockBackdrop));
             grid.addItemDecoration(dockDecoration);
         }
-        adapter = new AppAdapter(this, this, columns, cfg, false, true, showHidden);
+        // Dynamic elevation shadows on every tile recalculate on every scroll and focus-zoom frame; keep them off.
+        adapter = new AppAdapter(this, this, columns, cfg, false, false, showHidden);
         // Local patch: this screen's own adapter instance is fresh every time it opens, with no memory of a
         // previous session's drag-reorder (endReorderSession) — without reading the saved order back here too,
         // it would keep sorting by dock_apps and alphabetical order alone, showing a stale layout until the
@@ -204,44 +232,107 @@ public class AppLibraryActivity extends UiActivity implements AppAdapter.TileLis
         adapter.setSavedOrder(Order.ranks(savedOrder, cfg.dockApps), Order.docked(savedOrder, cfg.dockApps));
         grid.setAdapter(adapter);
 
-        leanback = getPackageManager().queryIntentActivities(
-                new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER), 0);
-        adapter.reload(Collections.emptyList(), leanback);
-
+        // Seed the dock row from Home's already-loaded dock entries (< 1 ms, zero PackageManager IPC) so the
+        // dock slide-up entrance starts on Frame 0 while the full 40-80 app catalogue loads off the UI thread.
+        final boolean seeded = adapter.seedFromHomeDock();
         homeDockY = getIntent().getIntExtra(EXTRA_DOCK_Y, Integer.MIN_VALUE);
-        grid.getViewTreeObserver().addOnGlobalLayoutListener(new ViewTreeObserver.OnGlobalLayoutListener() {
-            @Override
-            public void onGlobalLayout() {
-                grid.getViewTreeObserver().removeOnGlobalLayoutListener(this);
-                runEntrance();
-            }
-        });
+        if (seeded) {
+            grid.getViewTreeObserver().addOnGlobalLayoutListener(new ViewTreeObserver.OnGlobalLayoutListener() {
+                @Override
+                public void onGlobalLayout() {
+                    grid.getViewTreeObserver().removeOnGlobalLayoutListener(this);
+                    if (!entranceStarted) {
+                        entranceStarted = true;
+                        runEntrance();
+                    }
+                }
+            });
+        }
+        loadCatalogueAsync(-1, !seeded);
+    }
 
-        grid.post(() -> {
-            focusTile(entranceFocusPosition());
-            // Android can focus the first focusable view on its own as soon as the window gets focus, before
-            // this point — if that raced with the card's own layout, the glass may have sized itself off a
-            // not-yet-measured card. One more pass, after everything has definitely settled, corrects it.
-            grid.postDelayed(() -> {
-                View focused = grid.findFocus();
-                RecyclerView.ViewHolder vh = focused == null ? null : grid.findContainingViewHolder(focused);
-                if (vh != null) onTileFocused(vh.getBindingAdapterPosition(), vh.itemView.findViewById(R.id.card));
-            }, 120);
+    /** Loads the full app catalogue on a background thread and applies it on the UI thread. */
+    private void loadCatalogueAsync(final int refocusPosition, final boolean startEntranceWhenReady) {
+        final int gen = ++loadGeneration;
+        loader.execute(() -> {
+            List<ResolveInfo> lb = getPackageManager().queryIntentActivities(
+                    new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER), 0);
+            AppAdapter.Prepared prepared = adapter.prepare(Collections.emptyList(), lb);
+            int seq = currentPackageSequence(0);
+            runOnUiThread(() -> {
+                if (gen != loadGeneration || isFinishing() || isDestroyed() || exiting) return;
+                leanback = lb;
+                packageSequence = seq;
+                boolean hadSeededDock = adapter.appCount() > 0 && refocusPosition < 0;
+                adapter.apply(prepared);
+                if (startEntranceWhenReady && !entranceStarted) {
+                    entranceStarted = true;
+                    grid.post(() -> {
+                        if (!isFinishing() && !isDestroyed() && !exiting) {
+                            runEntrance();
+                            if (!userMovedFocus) focusTile(entranceFocusPosition());
+                        }
+                    });
+                    return;
+                }
+                if (refocusPosition >= 0) {
+                    grid.post(() -> focusTile(Math.min(refocusPosition, Math.max(0, adapter.appCount() - 1))));
+                } else {
+                    grid.post(() -> {
+                        if (isFinishing() || isDestroyed() || exiting) return;
+                        if (hadSeededDock && entranceStarted) fadeInBelowDock();
+                        if (!userMovedFocus) focusTile(entranceFocusPosition());
+                    });
+                }
+            });
         });
+    }
+
+    /** Fades in rows below the dock when the background catalogue finishes after the dock entrance already started. */
+    private void fadeInBelowDock() {
+        if (!Config.animationsOn(this)) return;
+        for (int i = 0; i < grid.getChildCount(); i++) {
+            View child = grid.getChildAt(i);
+            RecyclerView.ViewHolder vh = grid.getChildViewHolder(child);
+            if (vh.getBindingAdapterPosition() >= columns) {
+                child.forceHasOverlappingRendering(false);
+                child.setAlpha(0f);
+                child.animate().alpha(1f).setDuration(200).start();
+            }
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        loadGeneration++;
+        loader.shutdownNow();
+        super.onDestroy();
     }
 
     private boolean resumedOnce;
 
     /** Local patch: App info and Uninstall (onTileLongPress) both leave for a system Activity and come back
-     *  here — an uninstall in particular needs this screen's own catalogue rebuilt to drop the tile. An actual
-     *  uninstall is a real package change, so MainActivity already notices and rebuilds Home on its own next
-     *  resume (packagesChangedSinceRebuild) — no need to set changed here too. Skipped on the very first
-     *  resume (onCreate just loaded it) and while the exit animation is already running. */
+     *  here — an uninstall in particular needs this screen's own catalogue rebuilt to drop the tile. Skip the
+     *  full synchronous rebuild (40-80 banners) when no package actually changed in the meantime, e.g. returning
+     *  from an app launched from this screen. */
     @Override
     protected void onResume() {
         super.onResume();
-        if (resumedOnce && !exiting) reloadLibrary(lastFocusedPosition);
+        if (resumedOnce && !exiting && packagesChangedSinceRebuild()) {
+            AppAdapter.clearArtworkCache();
+            loadCatalogueAsync(lastFocusedPosition, false);
+        }
         resumedOnce = true;
+    }
+
+    private boolean packagesChangedSinceRebuild() {
+        android.content.pm.ChangedPackages changedPackages = getPackageManager().getChangedPackages(packageSequence);
+        return changedPackages != null && !changedPackages.getPackageNames().isEmpty();
+    }
+
+    private int currentPackageSequence(int since) {
+        android.content.pm.ChangedPackages changedPackages = getPackageManager().getChangedPackages(since);
+        return changedPackages != null ? changedPackages.getSequenceNumber() : since;
     }
 
     /** The first dock tile's own on-screen Y — not the grid view's, which moves relative to its content as
@@ -271,7 +362,11 @@ public class AppLibraryActivity extends UiActivity implements AppAdapter.TileLis
         for (int i = 0; i < grid.getChildCount(); i++) {
             View child = grid.getChildAt(i);
             RecyclerView.ViewHolder vh = grid.getChildViewHolder(child);
-            if (vh.getBindingAdapterPosition() >= columns) child.setAlpha(0f);
+            if (vh.getBindingAdapterPosition() >= columns) {
+                // Card and name do not overlap in item_app.xml; skip per-tile offscreen alpha layers during entrance.
+                child.forceHasOverlappingRendering(false);
+                child.setAlpha(0f);
+            }
         }
         grid.animate().translationY(0f).setDuration(TRANSITION_MS)
                 .setInterpolator(new DecelerateInterpolator(1.4f)).start();
@@ -315,15 +410,15 @@ public class AppLibraryActivity extends UiActivity implements AppAdapter.TileLis
         wallpaperSharp.setVisibility(View.VISIBLE);
         grid.animate().translationY(deltaY).setDuration(TRANSITION_MS)
                 .setInterpolator(new AccelerateInterpolator(1.4f)).start();
-        dockGlass.animate().alpha(0f).translationY(deltaY).setDuration(TRANSITION_MS)
+        dockGlass.animate().alpha(0f).translationY(dockGlass.getTranslationY() + deltaY).setDuration(TRANSITION_MS)
                 .setInterpolator(new AccelerateInterpolator(1.4f)).start();
         wallpaperBlur.animate().alpha(0f).setDuration(TRANSITION_MS).start();
         scrim.animate().alpha(0f).setDuration(TRANSITION_MS).start();
-        glass.animate().alpha(0f).setDuration(TRANSITION_MS).start();
         for (int i = 0; i < grid.getChildCount(); i++) {
             View child = grid.getChildAt(i);
             RecyclerView.ViewHolder vh = grid.getChildViewHolder(child);
             if (vh.getBindingAdapterPosition() >= columns) {
+                child.forceHasOverlappingRendering(false);
                 child.animate().alpha(0f).setDuration(TRANSITION_MS - 90).start();
             }
         }
@@ -351,6 +446,13 @@ public class AppLibraryActivity extends UiActivity implements AppAdapter.TileLis
      */
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getAction() == KeyEvent.ACTION_DOWN) {
+            int c = event.getKeyCode();
+            if (c == KeyEvent.KEYCODE_DPAD_UP || c == KeyEvent.KEYCODE_DPAD_DOWN
+                    || c == KeyEvent.KEYCODE_DPAD_LEFT || c == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                userMovedFocus = true;
+            }
+        }
         if (!reordering) return super.dispatchKeyEvent(event);
         boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
         int code = event.getKeyCode();
@@ -478,9 +580,8 @@ public class AppLibraryActivity extends UiActivity implements AppAdapter.TileLis
         if (adapter.hasEmptySlots()) reloadLibrary(finalPos);
     }
 
-    /** Home's exact wallpaper file (EXTRA_WALLPAPER), decoded sharp for the first frame and, API 31+, a second
-     *  hardware-blurred copy that runEntrance fades in over it. No file, or wallpapers off: the fallback colour
-     *  (activity_app_library.xml) shows through both ImageViews untouched. */
+    /** Home's exact wallpaper file (EXTRA_WALLPAPER), shown sharp for the first frame and faded to a shared
+     *  pre-blurred 1/8-scale copy (no live 36dp GPU RenderEffect). */
     private void loadWallpaper() {
         String path = getIntent().getStringExtra(EXTRA_WALLPAPER);
         if (path == null) return;
@@ -489,34 +590,24 @@ public class AppLibraryActivity extends UiActivity implements AppAdapter.TileLis
         if (bitmap == null) return;
         wallpaperSharp.setImageBitmap(bitmap);
         wallpaperBitmap = bitmap;
-        boolean flat = Config.BACKDROP_COLOR.equals(Config.load(this).dockBackdrop);   // Monochrome: no blur anywhere
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !flat) {
-            wallpaperBlur.setImageBitmap(bitmap);
-            float sigma = BACKDROP_BLUR_SIGMA_DP * density;
-            wallpaperBlur.setRenderEffect(RenderEffect.createBlurEffect(sigma, sigma, Shader.TileMode.CLAMP));
-        } else {
-            // No RenderEffect this far back: the sharp picture stays under the white wash alone, never blurred.
-            wallpaperBlur.setImageBitmap(bitmap);
-        }
-        setUpDockGlass(bitmap);
+        wallpaperBlur.forceHasOverlappingRendering(false);
+        scrim.forceHasOverlappingRendering(false);
+        boolean flat = Config.BACKDROP_COLOR.equals(cfg.dockBackdrop);   // Monochrome: no blur anywhere
+        Bitmap blurred = flat ? null : WallpaperPlayer.sharedBlurred(this, path);
+        wallpaperBlur.setImageBitmap(blurred != null ? blurred : bitmap);
+        if (!flat) setUpDockGlass(blurred != null ? blurred : bitmap);
     }
 
-    /** Local patch: the dock's own blurred/liquid-glass layer, the same recipe as WallpaperPlayer's dock blur on
-     *  Home (vibrancy, a tight blur, the liquid shader when dock_backdrop is "liquid") — a second full-screen
-     *  copy of this same bitmap, clipped to the band's rect by the DockDecoration MaskListener wired in onCreate.
-     *  Below API 31, or dock_backdrop "color", dockGlass just stays an empty ImageView (no RenderEffect, no
-     *  outline clip, invisible). */
-    private void setUpDockGlass(Bitmap bitmap) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return;
-        if (Config.BACKDROP_COLOR.equals(cfg.dockBackdrop)) return;
-        dockGlass.setImageBitmap(bitmap);
+    /** Local patch: the dock's own glass layer backed by the pre-blurred wallpaper, vibrancy/wash applied via a
+     *  single ColorMatrixColorFilter (zero blur RenderEffect), and clipped to its own view bounds. On API 33+ with
+     *  Liquid/Glisse glass, only the edge-refraction RuntimeShader runs on this small dock-sized view. */
+    private void setUpDockGlass(Bitmap blurred) {
+        if (blurred == null || Config.BACKDROP_COLOR.equals(cfg.dockBackdrop)) return;
+        dockGlass.setScaleType(ImageView.ScaleType.MATRIX);
+        dockGlass.setImageBitmap(blurred);
+        dockGlass.forceHasOverlappingRendering(false);
         ColorMatrix vibrancyMatrix = new ColorMatrix();
         vibrancyMatrix.setSaturation(1.2f);
-        // Local patch: the same white wash as scrim (SCRIM_ALPHA), as a proper alpha blend (scale down, then
-        // add the washed-in white) rather than wallpaperPlayer's flat +32 offset on Home — Home's dock sits on
-        // the bare wallpaper, nothing else washes it, but here the wash is what makes the rest of the screen
-        // read as "this same backdrop, softened"; without it dockGlass's own sharper, more saturated blur
-        // looked like a hole cut through the washed-out background around it.
         float washLift = Config.dark(Config.PART_GRID) ? 0f : 255 * SCRIM_ALPHA;   // dark colour scheme: washed toward black
         ColorMatrix whiteWash = new ColorMatrix(new float[]{
                 1 - SCRIM_ALPHA, 0, 0, 0, washLift,
@@ -524,12 +615,7 @@ public class AppLibraryActivity extends UiActivity implements AppAdapter.TileLis
                 0, 0, 1 - SCRIM_ALPHA, 0, washLift,
                 0, 0, 0, 1, 0});
         vibrancyMatrix.postConcat(whiteWash);
-        RenderEffect vibrancyEffect = RenderEffect.createColorFilterEffect(new ColorMatrixColorFilter(vibrancyMatrix));
-        // Matches wallpaperBlur's own radius (BACKDROP_BLUR_SIGMA_DP) for the same reason: dockGlass needs to
-        // look like the same soft backdrop as the rest of the screen, with vibrancy/liquid refraction doing the
-        // work of reading as "glass", not a sharper blur standing out against a much softer one.
-        float sigma = BACKDROP_BLUR_SIGMA_DP * density;
-        dockBlurEffectBase = RenderEffect.createBlurEffect(sigma, sigma, vibrancyEffect, Shader.TileMode.CLAMP);
+        dockGlass.setColorFilter(new ColorMatrixColorFilter(vibrancyMatrix));
         if (Config.isLiquid(cfg.dockBackdrop) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             try {
                 dockLiquidShader = new RuntimeShader(Config.lensSource(Config.lastBackdrop));
@@ -537,43 +623,46 @@ public class AppLibraryActivity extends UiActivity implements AppAdapter.TileLis
                 Log.w("TvHome.Library", "liquid glass shader unavailable, falling back to plain blur: " + e);
             }
         }
-        dockGlass.setRenderEffect(dockBlurEffectBase);
         dockGlass.setClipToOutline(true);
         dockGlass.setOutlineProvider(new ViewOutlineProvider() {
             @Override public void getOutline(View v, Outline outline) {
-                if (dockGlassRect.isEmpty()) {
+                if (dockGlassRect.isEmpty() || v.getWidth() <= 0 || v.getHeight() <= 0) {
                     outline.setAlpha(0f);
                     return;
                 }
-                outline.setRoundRect(Math.round(dockGlassRect.left), Math.round(dockGlassRect.top),
-                        Math.round(dockGlassRect.right), Math.round(dockGlassRect.bottom), dockGlassRadius);
+                outline.setRoundRect(0, 0, v.getWidth(), v.getHeight(), dockGlassRadius);
             }
         });
     }
 
-    /** Local patch: re-targets dockLiquidShader's uniforms to dockGlassRect and rebuilds the chain onto it —
-     *  called on every DockDecoration mask move (onCreate's dockMask). A mutated shader's uniforms did not
-     *  reliably reach an already-assigned RenderEffect chain on every device tried (WallpaperPlayer found the
-     *  same), so the chain is rebuilt and reassigned here instead of relying on that alone. */
-    private void refreshDockGlass() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return;   // always true here (dockMask is wired only when dockGlassReady)
-        if (dockBlurEffectBase == null) return;
-        RenderEffect effect = dockBlurEffectBase;
-        if (dockLiquidShader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            dockLiquidShader.setFloatUniform("rectMin", dockGlassRect.left, dockGlassRect.top);
-            dockLiquidShader.setFloatUniform("rectMax", dockGlassRect.right, dockGlassRect.bottom);
-            dockLiquidShader.setFloatUniform("cornerRadius", dockGlassRadius);
-            dockLiquidShader.setFloatUniform("refractionHeight", 2f * density);
-            dockLiquidShader.setFloatUniform("refractionAmount", Config.dockShiftDp(this, 46) * density);
-            Config.glisseUniforms(this, dockLiquidShader, true);
-            try {
-                effect = RenderEffect.createChainEffect(
-                        RenderEffect.createRuntimeShaderEffect(dockLiquidShader, "content"), dockBlurEffectBase);
-            } catch (Exception e) {
-                Log.w("TvHome.Library", "liquid glass effect chain failed, falling back to plain blur: " + e);
-            }
+    /** Aligns the pre-blurred wallpaper inside dockGlass so it matches wallpaperBlur pixel-for-pixel at (x, y). */
+    private void applyDockGlassMatrix(int x, int y) {
+        android.graphics.drawable.Drawable d = dockGlass.getDrawable();
+        float screenW = root.getWidth(), screenH = root.getHeight();
+        if (d == null || screenW <= 0 || screenH <= 0) return;
+        float iw = Math.max(1, d.getIntrinsicWidth()), ih = Math.max(1, d.getIntrinsicHeight());
+        float scale = Math.max(screenW / iw, screenH / ih);
+        float cropX = (iw * scale - screenW) / 2f, cropY = (ih * scale - screenH) / 2f;
+        dockGlassMatrix.setScale(scale, scale);
+        dockGlassMatrix.postTranslate(-cropX - x, -cropY - y);
+        dockGlass.setImageMatrix(dockGlassMatrix);
+    }
+
+    /** Sets the Liquid/Glisse edge-refraction shader once per dock size/radius — never called during scrolling. */
+    private void refreshDockGlass(int w, int h, float radius) {
+        if (dockLiquidShader == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return;
+        dockLiquidShader.setFloatUniform("rectMin", 0f, 0f);
+        dockLiquidShader.setFloatUniform("rectMax", w, h);
+        dockLiquidShader.setFloatUniform("cornerRadius", radius);
+        dockLiquidShader.setFloatUniform("refractionHeight", 2f * density);
+        dockLiquidShader.setFloatUniform("refractionAmount", Config.dockShiftDp(this, 46) * density);
+        Config.glisseUniforms(this, dockLiquidShader, true);
+        try {
+            dockGlass.setRenderEffect(RenderEffect.createRuntimeShaderEffect(dockLiquidShader, "content"));
+        } catch (Exception e) {
+            Log.w("TvHome.Library", "liquid glass effect failed, falling back to plain blur: " + e);
+            dockGlass.setRenderEffect(null);
         }
-        dockGlass.setRenderEffect(effect);
     }
 
     static Bitmap decodeForScreen(android.content.Context context, File file) {
@@ -612,31 +701,6 @@ public class AppLibraryActivity extends UiActivity implements AppAdapter.TileLis
     @Override
     public void onTileFocused(int position, View card) {
         lastFocusedPosition = position;
-        if (card.getWidth() == 0) {
-            card.post(() -> { if (card.isFocused() && card.getWidth() > 0) onTileFocused(position, card); });
-            return;
-        }
-        Rect r = new Rect(0, 0, card.getWidth(), card.getHeight());
-        root.offsetDescendantRectToMyCoords(card, r);
-        float pad = 6f * density;
-        float scale = adapter.focusScale();
-        float w = card.getWidth() * scale + 2 * pad;
-        float h = card.getHeight() * scale + 2 * pad;
-        float x = r.exactCenterX() - w / 2f;
-        float y = r.exactCenterY() - h / 2f;
-        ViewGroup.LayoutParams lp = glass.getLayoutParams();
-        lp.width = (int) w;
-        lp.height = (int) h;
-        glass.setLayoutParams(lp);
-        glass.setRadius(AppAdapter.cornerRadius(card.getWidth(), density) * scale);
-        if (!glassShown) {
-            glassShown = true;
-            glass.setTranslationX(x);
-            glass.setTranslationY(y);
-            glass.animate().alpha(1f).setDuration(150).start();
-        } else {
-            glass.animate().translationX(x).translationY(y).alpha(1f).setDuration(150).start();
-        }
     }
 
     @Override
@@ -712,7 +776,7 @@ public class AppLibraryActivity extends UiActivity implements AppAdapter.TileLis
         boolean isDock = position < columns;
         // The same look as Home's menu (TileMenu): its own colour scheme and the current backdrop. No wallpaper slice
         // here, the grid's own background is already the blurred wallpaper, so a firmer wash stands in for it.
-        String backdrop = Config.load(this).dockBackdrop;
+        String backdrop = cfg.dockBackdrop;
         boolean withGlass = wallpaperBitmap != null && !Config.BACKDROP_COLOR.equals(backdrop)
                 && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S;
         android.util.Log.i("TileMenu", "grid glass=" + withGlass + " backdrop=" + backdrop + " bitmap=" + (wallpaperBitmap != null));
@@ -817,8 +881,7 @@ public class AppLibraryActivity extends UiActivity implements AppAdapter.TileLis
     /** Rebuilds the catalogue after a tile action (rename, hide/unhide) changes what it should show, and
      *  refocuses as close to where the owner was as the new, possibly shorter, list still allows. */
     private void reloadLibrary(int refocusPosition) {
-        adapter.reload(Collections.emptyList(), leanback);
-        grid.post(() -> focusTile(Math.min(refocusPosition, Math.max(0, adapter.appCount() - 1))));
+        loadCatalogueAsync(refocusPosition, false);
     }
 
     private PopupWindow glassPopup(View panel) {
