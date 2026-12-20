@@ -1,9 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Local patch, allowed by the owner: AerialDream streams Apple's aerial videos from sylvan.apple.com, whose HTTPS
-     certificate Android does not trust (Lampa plays the same files over plain HTTP). Plain HTTP is allowed for that
-     one host only; every other connection keeps Android's default, HTTPS only. -->
+<!-- Local patch, allowed by the owner: AerialDream streams Apple's aerial videos from sylvan.apple.com. Its HTTPS
+     certificate chains to Apple's own "Apple Root CA", which is not in Android's store, and since December 2026 the
+     host answers plain HTTP with a redirect to HTTPS, so the old cleartext workaround stopped working. That one host
+     also trusts Apple Root CA (res/raw/apple_root_ca.pem, from apple.com/appleca, SHA-256 B0:B1:73:0E:...:F0:24,
+     valid to 2035); every other connection keeps Android's defaults. -->
 <network-security-config>
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="false">sylvan.apple.com</domain>
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="@raw/apple_root_ca" />
+        </trust-anchors>
     </domain-config>
 </network-security-config>

@@ -316,4 +316,26 @@
     <string name="about_donate_sbp">СБП (Система быстрых платежей)</string>
     <string name="about_donate_mir">Карты «Мир»</string>
     <string name="about_donate_tpay">T-Pay</string>
+
+    <!-- Local patch: обновления (AppUpdater) и «Обои > Выбрать из файлов» (WallpaperImport). -->
+    <string name="about_section_updates">Обновления</string>
+    <string name="update_check">Проверить обновления</string>
+    <string name="update_auto">Проверять автоматически</string>
+    <string name="update_checking">Проверка обновлений…</string>
+    <string name="update_check_failed">Не удалось проверить обновления. Проверьте подключение к интернету.</string>
+    <string name="update_latest">Установлена последняя версия</string>
+    <string name="update_found_title">Доступна liquidOS %1$s</string>
+    <string name="update_no_changelog">Доступна новая версия.</string>
+    <string name="update_install">Установить</string>
+    <string name="update_later">Позже</string>
+    <string name="update_allow_install">Разрешите liquidOS устанавливать приложения и вернитесь назад — обновление продолжится</string>
+    <string name="update_downloading">Загрузка обновления…</string>
+    <string name="update_download_failed">Не удалось загрузить обновление</string>
+    <string name="wallpaper_from_files">Выбрать из файлов…</string>
+    <string name="files_internal">Внутренняя память</string>
+    <string name="files_empty">Здесь нет папок и картинок</string>
+    <string name="files_permission_denied">Разрешите доступ к фото и медиа, чтобы выбрать картинку</string>
+    <string name="files_copying">Добавление картинки…</string>
+    <string name="files_copy_failed">Не удалось использовать эту картинку</string>
+    <string name="wallpapers_own">Свои обои</string>
 </resources>

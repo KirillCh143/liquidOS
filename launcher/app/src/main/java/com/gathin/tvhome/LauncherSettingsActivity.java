@@ -528,6 +528,15 @@ public final class LauncherSettingsActivity extends UiActivity {
         ((TextView) findViewById(R.id.aboutHome)).setText(getString(R.string.about_home) + ": liquidOS");
         ((TextView) findViewById(R.id.aboutDeveloper)).setText(getString(R.string.about_developer) + ": KirillCh143");
         ((TextView) findViewById(R.id.aboutVersion)).setText(getString(R.string.about_version) + ": " + version);
+        findViewById(R.id.updateCheckChoice).setOnClickListener(v -> AppUpdater.checkNow(this, null));
+        TextView updateAuto = findViewById(R.id.updateAutoChoice);
+        Runnable showAuto = () -> updateAuto.setText(getString(R.string.update_auto) + ": "
+                + getString(AppUpdater.autoCheck(this) ? R.string.yes : R.string.no));
+        showAuto.run();
+        updateAuto.setOnClickListener(v -> {
+            AppUpdater.setAutoCheck(this, !AppUpdater.autoCheck(this));
+            showAuto.run();
+        });
         aboutBackupChoice = findViewById(R.id.aboutBackupChoice);
         aboutBackupChoice.setText(getString(R.string.about_backup_save) + ": Download/" + SettingsBackup.FILE_NAME);
         aboutBackupChoice.setOnClickListener(v -> {
@@ -763,6 +772,8 @@ public final class LauncherSettingsActivity extends UiActivity {
         }
         if (subOpen) {
             subOpen = false;
+            browsing = false;
+            browseDir = null;
             if (downloadCancel != null) downloadCancel.set(true);
             findViewById(R.id.pageSub).setVisibility(View.GONE);
         }
@@ -803,7 +814,8 @@ public final class LauncherSettingsActivity extends UiActivity {
                 else if (page == 2) screensaverUseChoice.requestFocus();
                 else if (page == 1) profileNameChoice.requestFocus();
                 else if (page == 3) libraryShowHiddenChoice.requestFocus();
-                else if (page == 4) findViewById(R.id.defaultHomeChoice).requestFocus();   // Backup and reset; About (5) has nothing to focus
+                else if (page == 4) findViewById(R.id.defaultHomeChoice).requestFocus();   // Backup and reset
+                else if (page == 5) findViewById(R.id.updateCheckChoice).requestFocus();   // About: its update rows
                 return true;
             }
             // Up/Down on the page's first/last row stays there: focus search must not fall into the menu on the left
@@ -1288,6 +1300,10 @@ public final class LauncherSettingsActivity extends UiActivity {
 
     private void closeSub() {
         if (!subOpen) return;
+        if (browsing) {
+            browseUp();
+            return;
+        }
         navLock = true;
         subOpen = false;
         if (downloadCancel != null) downloadCancel.set(true);
@@ -1366,6 +1382,12 @@ public final class LauncherSettingsActivity extends UiActivity {
     private final java.util.concurrent.ExecutorService thumbs = java.util.concurrent.Executors.newSingleThreadExecutor();
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        AppUpdater.resumePending(this);   // back from "Install unknown apps"
+    }
+
+    @Override
     protected void onDestroy() {
         thumbs.shutdownNow();
         super.onDestroy();
@@ -1396,31 +1418,35 @@ public final class LauncherSettingsActivity extends UiActivity {
         findViewById(R.id.subBack).setVisibility(View.GONE);
         addBackRow(list, dp);
 
-        addWallpaperSection(list, getString(R.string.wallpapers_standard), dp);
-        addWallpaperRow(list, getString(R.string.wallpaper_default_name), DefaultWallpaper.CHOICE, null, dp);
-        for (String[] extra : DefaultWallpaper.EXTRA) addWallpaperRow(list, localName(extra[1]), extra[0], null, dp);
-
         File dir = Config.dir(this);
         File root = dir == null ? null : new File(dir, ThemeFiles.WALLPAPERS);
         java.util.Map<String, List<File>> groups = new java.util.TreeMap<>();
-        List<File> loose = new ArrayList<>();
+        // Pictures straight in wallpapers/ (not in a GitHub group folder) are the ones taken from files.
+        List<File> own = new ArrayList<>();
         for (File image : WallpaperRotation.images(root)) {
             File parent = image.getParentFile();
             if (parent != null && !parent.equals(root)) {
                 List<File> group = groups.get(parent.getName());
                 if (group == null) groups.put(parent.getName(), group = new ArrayList<>());
                 group.add(image);
-            } else loose.add(image);
+            } else own.add(image);
         }
+
+        // Local patch: "My wallpapers" first, before the built-in ones: a picture from the TV's storage or a USB
+        // drive, and the ones already taken from there.
+        addWallpaperSection(list, getString(R.string.wallpapers_own), dp);
+        filesRow = addFilesRow(list, getString(R.string.wallpaper_from_files), R.drawable.ic_folder, dp);
+        filesRow.setOnClickListener(v -> openFiles());
+        for (File image : own) addWallpaperRow(list, wallpaperLabel(image.getName()), image.getName(), image, dp);
+
+        addWallpaperSection(list, getString(R.string.wallpapers_standard), dp);
+        addWallpaperRow(list, getString(R.string.wallpaper_default_name), DefaultWallpaper.CHOICE, null, dp);
+        for (String[] extra : DefaultWallpaper.EXTRA) addWallpaperRow(list, localName(extra[1]), extra[0], null, dp);
         for (java.util.Map.Entry<String, List<File>> g : groups.entrySet()) {
             addWallpaperSection(list, localName(g.getKey()), dp);
             for (File image : g.getValue()) {
                 addWallpaperRow(list, localName(wallpaperLabel(image.getName())), image.getName(), image, dp);
             }
-        }
-        if (!loose.isEmpty()) {
-            addWallpaperSection(list, getString(R.string.wallpapers_other), dp);
-            for (File image : loose) addWallpaperRow(list, localName(wallpaperLabel(image.getName())), image.getName(), image, dp);
         }
         markWallpaper();
 
@@ -1485,6 +1511,233 @@ public final class LauncherSettingsActivity extends UiActivity {
             if (thumb == null) return;
             runOnUiThread(() -> { if (!isDestroyed()) setThumb(row, thumb, w, h); });
         });
+    }
+
+    // ---- Wallpaper > Choose from files ----------------------------------------------------------------
+
+    private static final int FILES_PERMISSION_REQUEST = 41;
+    /** The list of drives, in place of a folder, when the TV has more than one. */
+    private static final File DRIVES = new File("liquidos-drives");
+    /** The wallpaper picker is showing the file browser; Back goes up a folder instead of closing it. */
+    private boolean browsing;
+    private File browseDir;
+    private TextView filesRow;
+
+    /** A row like a wallpaper's, with an icon on a grey tile where the preview would be. */
+    private TextView addFilesRow(LinearLayout list, String label, int iconRes, float dp) {
+        TextView row = styledText(R.style.SettingsOptionRow);
+        row.setId(View.generateViewId());
+        row.setText(label);
+        row.setSingleLine(true);
+        row.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        row.setCompoundDrawablePadding((int) (14 * dp));
+        row.setCompoundDrawableTintList(null);
+        row.setMinHeight((int) (52 * dp));
+        LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (int) (52 * dp));
+        rowParams.bottomMargin = (int) (12 * dp) - 12;
+        row.setLayoutParams(rowParams);
+        if (iconRes != 0) setThumb(row, iconThumb(iconRes, (int) (64 * dp), (int) (36 * dp), dp), (int) (64 * dp), (int) (36 * dp));
+        list.addView(row);
+        return row;
+    }
+
+    private android.graphics.Bitmap iconThumb(int iconRes, int w, int h, float dp) {
+        android.graphics.Bitmap out = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888);
+        android.graphics.Canvas canvas = new android.graphics.Canvas(out);
+        android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        paint.setColor(0xFF55545E);
+        canvas.drawRoundRect(new android.graphics.RectF(0, 0, w, h), 5 * dp, 5 * dp, paint);
+        android.graphics.drawable.Drawable icon = getDrawable(iconRes);
+        if (icon != null) {
+            int side = (int) (22 * dp);
+            icon.setBounds((w - side) / 2, (h - side) / 2, (w + side) / 2, (h + side) / 2);
+            icon.draw(canvas);
+        }
+        return out;
+    }
+
+    private String filesPermission() {
+        return android.os.Build.VERSION.SDK_INT >= 33 ? "android.permission.READ_MEDIA_IMAGES"
+                : android.Manifest.permission.READ_EXTERNAL_STORAGE;
+    }
+
+    private void openFiles() {
+        if (checkSelfPermission(filesPermission()) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{filesPermission()}, FILES_PERMISSION_REQUEST);
+            return;
+        }
+        List<File> drives = drives(null);
+        if (drives.isEmpty()) {
+            Toast.makeText(this, R.string.files_empty, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        browse(drives.size() == 1 ? drives.get(0) : DRIVES, null);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode != FILES_PERMISSION_REQUEST) return;
+        if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+            if (subOpen && !browsing) openFiles();
+        } else {
+            Toast.makeText(this, R.string.files_permission_denied, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /** The TV's own storage, then every mounted USB drive or card, with names for them when names is given. */
+    private List<File> drives(List<String> names) {
+        List<File> drives = new ArrayList<>();
+        File internal = android.os.Environment.getExternalStorageDirectory();
+        if (internal != null && internal.isDirectory()) {
+            drives.add(internal);
+            if (names != null) names.add(getString(R.string.files_internal));
+        }
+        android.os.storage.StorageManager storage = getSystemService(android.os.storage.StorageManager.class);
+        if (storage == null) return drives;
+        for (android.os.storage.StorageVolume volume : storage.getStorageVolumes()) {
+            String state = volume.getState();
+            if (volume.isPrimary() || !(android.os.Environment.MEDIA_MOUNTED.equals(state)
+                    || android.os.Environment.MEDIA_MOUNTED_READ_ONLY.equals(state))) continue;
+            File d = android.os.Build.VERSION.SDK_INT >= 30 ? volume.getDirectory()
+                    : volume.getUuid() != null ? new File("/storage/" + volume.getUuid()) : null;
+            if (d == null || !d.isDirectory() || drives.contains(d)) continue;
+            drives.add(d);
+            if (names != null) names.add(volume.getDescription(this));
+        }
+        return drives;
+    }
+
+    /** Shows a folder (or the drives): Back, then its folders and its pictures, by name. from is the folder
+     *  Back came up out of, which gets the focus. */
+    private void browse(File dir, File from) {
+        navLock = true;
+        browsing = true;
+        browseDir = dir;
+        LinearLayout list = findViewById(R.id.subWallpaperList);
+        list.removeAllViews();
+        wallpaperRows.clear();
+        float dp = getResources().getDisplayMetrics().density;
+        addBackRow(list, dp);
+        List<TextView> rows = new ArrayList<>();
+        TextView focus = null;
+        if (dir == DRIVES) {
+            ((TextView) findViewById(R.id.pageTitle)).setText(R.string.wallpaper_from_files);
+            List<String> names = new ArrayList<>();
+            List<File> drives = drives(names);
+            for (int i = 0; i < drives.size(); i++) {
+                File drive = drives.get(i);
+                TextView row = addFilesRow(list, names.get(i), i == 0 ? R.drawable.ic_folder : R.drawable.ic_device_usb, dp);
+                row.setOnClickListener(v -> browse(drive, null));
+                rows.add(row);
+                if (drive.equals(from)) focus = row;
+            }
+        } else {
+            List<File> drives = drives(null);
+            ((TextView) findViewById(R.id.pageTitle)).setText(drives.size() > 0 && dir.equals(drives.get(0))
+                    ? getString(R.string.files_internal) : dir.getName());
+            File[] entries = dir.listFiles();
+            List<File> folders = new ArrayList<>(), pictures = new ArrayList<>();
+            if (entries != null) {
+                for (File f : entries) {
+                    String name = f.getName();
+                    if (name.startsWith(".")) continue;
+                    if (f.isDirectory()) {
+                        if (!(name.equals("Android") && drives.contains(dir))) folders.add(f);   // other apps' data
+                    } else if (WallpaperImport.pickable(name) && f.length() > 0) {
+                        pictures.add(f);
+                    }
+                }
+            }
+            java.util.Comparator<File> byName = (a, b) -> a.getName().compareToIgnoreCase(b.getName());
+            Collections.sort(folders, byName);
+            Collections.sort(pictures, byName);
+            int shown = 0;
+            for (File folder : folders) {
+                if (shown++ >= 500) break;
+                TextView row = addFilesRow(list, folder.getName(), R.drawable.ic_folder, dp);
+                row.setOnClickListener(v -> browse(folder, null));
+                rows.add(row);
+                if (folder.equals(from)) focus = row;
+            }
+            int w = (int) (64 * dp), h = (int) (36 * dp);
+            for (File picture : pictures) {
+                if (shown++ >= 500) break;
+                TextView row = addFilesRow(list, picture.getName(), 0, dp);
+                row.setOnClickListener(v -> pickFile(picture));
+                rows.add(row);
+                String key = WallpaperThumbs.key(this, picture, picture.getName(), w, h);
+                android.graphics.Bitmap ready = WallpaperThumbs.peek(key);
+                if (ready != null) {
+                    setThumb(row, ready, w, h);
+                } else {
+                    thumbs.execute(() -> {
+                        if (!browsing || browseDir != dir) return;   // left this folder before its turn came
+                        android.graphics.Bitmap thumb = WallpaperThumbs.load(this, key, picture, picture.getName(), w, h, 5 * dp);
+                        if (thumb == null) return;
+                        runOnUiThread(() -> { if (!isDestroyed() && row.isAttachedToWindow()) setThumb(row, thumb, w, h); });
+                    });
+                }
+            }
+        }
+        if (rows.isEmpty()) {
+            TextView empty = styledText(R.style.SettingsHint);
+            empty.setText(R.string.files_empty);
+            empty.setPadding(empty.getPaddingLeft(), (int) (8 * dp), empty.getPaddingRight(), 0);
+            list.addView(empty);
+        }
+        View first = list.getChildAt(0);
+        View last = rows.isEmpty() ? first : rows.get(rows.size() - 1);
+        last.setNextFocusDownId(last.getId() != View.NO_ID ? last.getId() : View.NO_ID);
+        ((android.widget.ScrollView) findViewById(R.id.subWallpaperScroll)).scrollTo(0, 0);
+        (focus != null ? focus : rows.isEmpty() ? first : rows.get(0)).requestFocus();
+        navLock = false;
+    }
+
+    /** Back in the browser: the folder above, the drives, and from the top back to the wallpaper picker. */
+    private void browseUp() {
+        File from = browseDir;
+        List<File> drives = drives(null);
+        if (from == null || from == DRIVES || (drives.contains(from) && drives.size() <= 1)) {
+            browsing = false;
+            browseDir = null;
+            openWallpapers(wallpaperMulti);
+            if (filesRow != null) filesRow.requestFocus();
+            return;
+        }
+        File parent = from.getParentFile();
+        browse(drives.contains(from) || parent == null ? DRIVES : parent, from);
+    }
+
+    /** Copies the picture into the collection and uses it: as the wallpaper, or into the slideshow's set. */
+    private void pickFile(File picture) {
+        if (navLock) return;
+        navLock = true;
+        Toast.makeText(this, R.string.files_copying, Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            String name = WallpaperImport.copy(getApplicationContext(), picture);
+            runOnUiThread(() -> {
+                navLock = false;
+                if (isDestroyed()) return;
+                if (name == null) {
+                    Toast.makeText(this, R.string.files_copy_failed, Toast.LENGTH_LONG).show();
+                    return;
+                }
+                if (wallpaperMulti) {
+                    java.util.Set<String> set = new java.util.HashSet<>(slideshowSet());
+                    set.add(name);
+                    choices.edit().putStringSet(SLIDESHOW_SET_KEY, set).apply();
+                } else {
+                    slideshow = false;
+                    choices.edit().putString(Config.WALLPAPER_CHOICE_KEY, name).putBoolean("slideshow", false).apply();
+                }
+                changed();
+                Toast.makeText(this, R.string.wallpaper_applied, Toast.LENGTH_SHORT).show();
+                browsing = false;
+                browseDir = null;
+                if (subOpen) openWallpapers(wallpaperMulti);   // it is in the list now, with its check
+            });
+        }, "wallpaper-import").start();
     }
 
     private void setThumb(TextView row, android.graphics.Bitmap thumb, int w, int h) {

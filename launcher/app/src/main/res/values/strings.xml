@@ -318,4 +318,26 @@
     <string name="about_donate_sbp">SBP (Faster Payments System)</string>
     <string name="about_donate_mir">Mir cards</string>
     <string name="about_donate_tpay">T-Pay</string>
+
+    <!-- Local patch: updates (AppUpdater) and "Wallpaper > Choose from files" (WallpaperImport). -->
+    <string name="about_section_updates">Updates</string>
+    <string name="update_check">Check for updates</string>
+    <string name="update_auto">Check automatically</string>
+    <string name="update_checking">Checking for updates…</string>
+    <string name="update_check_failed">Could not check for updates. Check the internet connection.</string>
+    <string name="update_latest">You have the latest version</string>
+    <string name="update_found_title">liquidOS %1$s is available</string>
+    <string name="update_no_changelog">A new version is available.</string>
+    <string name="update_install">Install</string>
+    <string name="update_later">Later</string>
+    <string name="update_allow_install">Allow liquidOS to install apps, then go back: the update continues</string>
+    <string name="update_downloading">Downloading the update…</string>
+    <string name="update_download_failed">Could not download the update</string>
+    <string name="wallpaper_from_files">Choose from files…</string>
+    <string name="files_internal">Internal storage</string>
+    <string name="files_empty">No folders or pictures here</string>
+    <string name="files_permission_denied">Allow access to photos and media to choose a picture</string>
+    <string name="files_copying">Adding the picture…</string>
+    <string name="files_copy_failed">Could not use this picture</string>
+    <string name="wallpapers_own">My wallpapers</string>
 </resources>

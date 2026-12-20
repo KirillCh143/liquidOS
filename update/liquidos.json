@@ -1,0 +1,22 @@
+{
+    "package": {
+        "downloadUrlList": [
+            "https://github.com/KirillCh143/liquidOS/releases/download/v0.9.16/liquidOS-0.9.16.apk"
+        ]
+    },
+    "Beta 0.9.16": {
+        "versionCode": 16,
+        "changelog": [
+            "New: updates from GitHub. Settings > About > Check for updates; Home offers a new version by itself (Check automatically, on by default)",
+            "New: Wallpaper > Choose from files: a picture from the TV's storage or a USB drive",
+            "New icon and banner",
+            "Fix: the video screensaver played nothing since Apple's server moved the videos to HTTPS"
+        ],
+        "changelog_ru": [
+            "Новое: обновления с GitHub. Настройки > О приложении > Проверить обновления; главный экран сам предлагает новую версию (Проверять автоматически, включено по умолчанию)",
+            "Новое: Обои > Выбрать из файлов: картинка из памяти телевизора или с USB-накопителя",
+            "Новые иконка и баннер",
+            "Исправлено: видеозаставка ничего не показывала после перевода видео Apple на HTTPS"
+        ]
+    }
+}

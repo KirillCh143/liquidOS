@@ -132,6 +132,7 @@ final class AerialPlayer implements TextureView.SurfaceTextureListener {
             });
             mp.setOnErrorListener((p, what, extra) -> {
                 if (p != player) return true;
+                android.util.Log.w("AerialPlayer", "Cannot play " + video.url + " (" + what + ", " + extra + ")");
                 failures++;
                 main.post(this::playNext);
                 return true;
@@ -167,10 +168,10 @@ final class AerialPlayer implements TextureView.SurfaceTextureListener {
                 JSONObject o = array.getJSONObject(i);
                 JSONObject src = o.optJSONObject("src");
                 String url = src == null ? "" : src.optString("H2641080p", "");
+                if (url.startsWith("http://sylvan.apple.com/")) url = "https://" + url.substring("http://".length());
+                // HTTPS only: the host now redirects plain HTTP to HTTPS, and network_security_config.xml trusts
+                // Apple's root CA for it, which Android's store lacks.
                 if (!url.startsWith("https://sylvan.apple.com/")) continue;
-                // Android does not trust that host's HTTPS certificate; Lampa plays the files over plain HTTP too
-                // (network_security_config.xml allows cleartext for this one host).
-                url = "http://" + url.substring("https://".length());
                 String place = o.optString("accessibilityLabel", "");
                 String name = o.optString("name", "");
                 String text = place.isEmpty() ? name : name.isEmpty() ? place : place + " – " + name;

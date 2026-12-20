@@ -1070,6 +1070,9 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
                 break;
         }
         if (openLiveTvAfterBoot()) return;
+        // Local patch: a newer liquidOS on GitHub is offered here (at most every few hours, see AppUpdater).
+        AppUpdater.resumePending(this);   // back from "Install unknown apps"
+        if (grid != null) grid.postDelayed(() -> { if (!isFinishing() && hasWindowFocus()) AppUpdater.checkFromHome(this); }, 4000);
         updateGreeting();
         updateRace();
         // The network and Inputs pills keep their state while Home is in the background, and callbacks update them
