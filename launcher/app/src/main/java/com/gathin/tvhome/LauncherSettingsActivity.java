@@ -827,7 +827,15 @@ public final class LauncherSettingsActivity extends UiActivity {
             boolean down = code == android.view.KeyEvent.KEYCODE_DPAD_DOWN, up = code == android.view.KeyEvent.KEYCODE_DPAD_UP;
             if (!inNav(f) && (down || up)) {
                 View next = f.focusSearch(down ? View.FOCUS_DOWN : View.FOCUS_UP);
-                if (next == null || inNav(next)) return true;
+                if (next == null || inNav(next)) {
+                    // Local patch: past the page's last (or first) row, the page itself scrolls to its end (or start),
+                    // so a part with nothing to focus (About's support card under the update rows) still comes into view.
+                    if (!subOpen && !themeOpen && pages[page] instanceof android.widget.ScrollView) {
+                        android.widget.ScrollView scroller = (android.widget.ScrollView) pages[page];
+                        scroller.smoothScrollTo(0, down ? scroller.getChildAt(0).getHeight() : 0);
+                    }
+                    return true;
+                }
             }
             if (!inNav(f) && !(f instanceof StepSlider) && toNav) {
                 View next = f.focusSearch(toNav && !rtl ? View.FOCUS_LEFT : View.FOCUS_RIGHT);
