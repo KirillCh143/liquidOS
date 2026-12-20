@@ -1,7 +1,20 @@
 {
     "package": {
         "downloadUrlList": [
-            "https://github.com/KirillCh143/liquidOS/releases/download/v0.9.18/liquidOS-0.9.18.apk"
+            "https://github.com/KirillCh143/liquidOS/releases/download/v0.9.19/liquidOS-0.9.19.apk"
+        ]
+    },
+    "Beta 0.9.19": {
+        "versionCode": 19,
+        "changelog": [
+            "Much smoother app navigation, scrolling and switching: -22% RAM (PSS), -65% return-to-home p95 frame time, -41% All Apps frame spikes",
+            "All Apps and Recent Apps now load asynchronously with a lightweight pre-blurred backdrop and downsampled banners",
+            "Fix: crash on Android 8-11 in the clock screensaver (API 31 RenderEffect guard)"
+        ],
+        "changelog_ru": [
+            "Заметно плавнее выбор, прокрутка и переключение приложений: −22% памяти (PSS), −65% времени возврата на главный экран (p95), −41% пиков кадров во «Всех приложениях»",
+            "«Все приложения» и недавние приложения загружаются в фоне, используют лёгкий предразмытый фон и сжатые под размер плитки баннеры",
+            "Исправлено: вылет на Android 8–11 в часовой заставке"
         ]
     },
     "Beta 0.9.18": {
