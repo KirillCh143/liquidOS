@@ -1,7 +1,20 @@
 {
     "package": {
         "downloadUrlList": [
-            "https://github.com/KirillCh143/liquidOS/releases/download/v0.9.16/liquidOS-0.9.16.apk"
+            "https://github.com/KirillCh143/liquidOS/releases/download/v0.9.17/liquidOS-0.9.17.apk"
+        ]
+    },
+    "Beta 0.9.17": {
+        "versionCode": 17,
+        "changelog": [
+            "A red dot shows that an update is waiting: on the clock pill, on the Home screen tile of the quick panel and on About in Launcher settings",
+            "My wallpapers keeps one picture: a new one chosen from files replaces the previous one",
+            "After Later, \"Check for updates\" in About becomes \"Install update\" and installs the version found"
+        ],
+        "changelog_ru": [
+            "Красная точка показывает, что есть обновление: на пилюле с часами, на плитке «Главный экран» в быстром меню и у пункта «О приложении» в настройках",
+            "В «Своих обоях» одна картинка: новая, выбранная из файлов, заменяет прежнюю",
+            "После «Позже» кнопка «Проверить обновления» в «О приложении» становится «Установить обновление» и сразу ставит найденную версию"
         ]
     },
     "Beta 0.9.16": {

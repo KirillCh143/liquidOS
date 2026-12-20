@@ -17,7 +17,8 @@ import java.util.Set;
  * Local patch: "Wallpaper > Choose from files" copies the picked picture into the launcher's wallpapers/ folder,
  * next to the ones a theme puts there, so Home, the picker, the slideshow and the backup treat it like any other.
  * A JPEG, PNG or WebP up to 10 MB is copied as it is; anything else Android can decode (BMP, GIF, HEIF), or a larger
- * file, is scaled to fit 3840 x 2160 and saved as a JPEG.
+ * file, is scaled to fit 3840 x 2160 and saved as a JPEG. There is one own wallpaper at a time: the pictures straight in
+ * wallpapers/ (the GitHub groups live in sub-folders) are the own ones, and a new pick replaces them.
  */
 final class WallpaperImport {
     private static final long MAX_COPY_BYTES = 10 * 1024 * 1024;
@@ -54,7 +55,10 @@ final class WallpaperImport {
 
         // The same picture picked again is the same file, not a copy beside it.
         File same = new File(root, base + "." + ext);
-        if (asIs && same.isFile() && same.length() == source.length()) return same.getName();
+        if (asIs && same.isFile() && same.length() == source.length()) {
+            removeOwn(root, same);
+            return same.getName();
+        }
         File target = unique(root, base, ext);
         File partial = new File(root, "." + target.getName() + ".part");
         try {
@@ -84,6 +88,7 @@ final class WallpaperImport {
                     bitmap.recycle();
                 }
             }
+            removeOwn(root, partial);   // the new one replaces the old ones, only now that it is complete
             if (!partial.renameTo(target)) return null;
             return target.getName();
         } catch (Exception | OutOfMemoryError e) {
@@ -93,12 +98,33 @@ final class WallpaperImport {
         }
     }
 
-    /** base.ext, or base (2).ext and so on, a name no picture of the collection (its group folders too) has. */
+    /** The own wallpapers: the pictures straight in wallpapers/, by name. */
+    static Set<String> ownNames(Context context) {
+        Set<String> names = new HashSet<>();
+        File dir = Config.dir(context);
+        File[] top = dir == null ? null : new File(dir, ThemeFiles.WALLPAPERS).listFiles();
+        if (top != null) for (File f : top) if (isOwn(f)) names.add(f.getName());
+        return names;
+    }
+
+    private static boolean isOwn(File f) {
+        String n = f.getName().toLowerCase(Locale.ROOT);
+        return f.isFile() && !n.startsWith(".") && (n.endsWith(".jpg") || n.endsWith(".jpeg") || n.endsWith(".png")
+                || n.endsWith(".webp"));
+    }
+
+    /** Deletes every own wallpaper but keep. */
+    private static void removeOwn(File root, File keep) {
+        File[] top = root.listFiles();
+        if (top != null) for (File f : top) if (isOwn(f) && !f.equals(keep)) f.delete();
+    }
+
+    /** base.ext, or base (2).ext and so on, a name no picture of a group folder has (the own ones go away). */
     private static File unique(File root, String base, String ext) {
         Set<String> taken = new HashSet<>();
-        for (File f : WallpaperRotation.images(root)) taken.add(f.getName());
-        String[] top = root.list();
-        if (top != null) for (String n : top) taken.add(n);
+        for (File f : WallpaperRotation.images(root)) {
+            if (!root.equals(f.getParentFile())) taken.add(f.getName());
+        }
         String name = base + "." + ext;
         for (int i = 2; taken.contains(name); i++) name = base + " (" + i + ")." + ext;
         return new File(root, name);

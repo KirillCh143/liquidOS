@@ -935,6 +935,12 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
         return true;
     }
 
+    /** Local patch: a red dot on the clock pill's avatar while a newer liquidOS waits on GitHub (AppUpdater). */
+    private void refreshUpdateBadge() {
+        View pill = findViewById(R.id.btnSettings);
+        if (pill != null && !isDestroyed()) UpdateBadge.corner(pill, AppUpdater.hasUpdate(this), 10f, 0f);
+    }
+
     /** The icon at the end of the top bar's time: the chosen avatar on a white disc (Launcher settings, Profile), else
      *  the plain user icon. The box stays the icon's 30dp; the disc is the size of its ring (28dp, 56 px at 320 dpi). */
     private Drawable userIcon() {
@@ -1072,7 +1078,10 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
         if (openLiveTvAfterBoot()) return;
         // Local patch: a newer liquidOS on GitHub is offered here (at most every few hours, see AppUpdater).
         AppUpdater.resumePending(this);   // back from "Install unknown apps"
-        if (grid != null) grid.postDelayed(() -> { if (!isFinishing() && hasWindowFocus()) AppUpdater.checkFromHome(this); }, 4000);
+        refreshUpdateBadge();
+        if (grid != null) grid.postDelayed(() -> {
+            if (!isFinishing() && hasWindowFocus()) AppUpdater.checkFromHome(this, this::refreshUpdateBadge);
+        }, 4000);
         updateGreeting();
         updateRace();
         // The network and Inputs pills keep their state while Home is in the background, and callbacks update them
@@ -3311,6 +3320,7 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
         View launcherTile = addSettingsTile(panel, R.id.tileLauncher, R.layout.item_settings_tile_row, R.drawable.ic_tabler_home_edit,
                 getString(R.string.grid_launcher_settings), popup, false, () -> startActivityForResult(
                         launcherSettingsIntent(), LAUNCHER_SETTINGS_REQUEST));
+        UpdateBadge.corner(launcherTile, AppUpdater.hasUpdate(this), 10f, 10f);   // the way to About and the update
         // "Домашний экран" on two lines, styled like the Network tile: the first word as its title, the rest as its
         // smaller, dimmer second line (a single word stays a plain title).
         String homeLabel = getString(R.string.grid_launcher_settings);

@@ -5,7 +5,7 @@
 **Домашний экран в стиле Apple&nbsp;TV для Android&nbsp;TV и Google&nbsp;TV.**
 Стеклянный док, полноэкранная сетка приложений, живые обои и 14 языков. Без рекламы и аккаунтов.
 
-[![Версия](https://img.shields.io/badge/версия-Beta%200.9.16-7B61FF?style=flat-square)](launcher/app/build.gradle)
+[![Версия](https://img.shields.io/badge/версия-Beta%200.9.17-7B61FF?style=flat-square)](launcher/app/build.gradle)
 [![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](#требования)
 [![Языки](https://img.shields.io/badge/языков-14-0A84FF?style=flat-square)](#языки)
 [![Лицензия](https://img.shields.io/badge/лицензия-Apache%202.0-lightgrey?style=flat-square)](LICENSE)
@@ -138,4 +138,4 @@ liquidOS находится в **бета-версии**. Он работает 
 
 ---
 
-<div align="center"><sub>liquidOS · версия Beta 0.9.16 · сделано с заботой о большом экране</sub></div>
+<div align="center"><sub>liquidOS · версия Beta 0.9.17 · сделано с заботой о большом экране</sub></div>

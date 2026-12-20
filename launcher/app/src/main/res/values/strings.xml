@@ -340,4 +340,5 @@
     <string name="files_copying">Adding the picture…</string>
     <string name="files_copy_failed">Could not use this picture</string>
     <string name="wallpapers_own">My wallpapers</string>
+    <string name="update_install_now">Install update</string>
 </resources>

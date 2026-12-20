@@ -528,7 +528,11 @@ public final class LauncherSettingsActivity extends UiActivity {
         ((TextView) findViewById(R.id.aboutHome)).setText(getString(R.string.about_home) + ": liquidOS");
         ((TextView) findViewById(R.id.aboutDeveloper)).setText(getString(R.string.about_developer) + ": KirillCh143");
         ((TextView) findViewById(R.id.aboutVersion)).setText(getString(R.string.about_version) + ": " + version);
-        findViewById(R.id.updateCheckChoice).setOnClickListener(v -> AppUpdater.checkNow(this, null));
+        // "Check for updates", or "Install update" once a check found one and it was put off with Later.
+        findViewById(R.id.updateCheckChoice).setOnClickListener(v -> {
+            if (AppUpdater.hasUpdate(this)) AppUpdater.installAvailable(this, this::refreshUpdateBadge);
+            else AppUpdater.checkNow(this, this::refreshUpdateBadge);
+        });
         TextView updateAuto = findViewById(R.id.updateAutoChoice);
         Runnable showAuto = () -> updateAuto.setText(getString(R.string.update_auto) + ": "
                 + getString(AppUpdater.autoCheck(this) ? R.string.yes : R.string.no));
@@ -1385,6 +1389,20 @@ public final class LauncherSettingsActivity extends UiActivity {
     protected void onResume() {
         super.onResume();
         AppUpdater.resumePending(this);   // back from "Install unknown apps"
+        refreshUpdateBadge();
+    }
+
+    /** Local patch: a red dot on the top right corner of About's icon chip in the menu while a newer liquidOS waits
+     *  on GitHub (AppUpdater). */
+    private void refreshUpdateBadge() {
+        ((TextView) findViewById(R.id.updateCheckChoice)).setText(
+                AppUpdater.hasUpdate(this) ? R.string.update_install_now : R.string.update_check);
+        ViewGroup about = findViewById(R.id.navAbout);
+        for (int i = 0; about != null && i < about.getChildCount(); i++) {
+            if (about.getChildAt(i) instanceof ImageView) {
+                UpdateBadge.onChildCorner(about, about.getChildAt(i), AppUpdater.hasUpdate(this), 8f, 1.5f);
+            }
+        }
     }
 
     @Override
@@ -1715,6 +1733,7 @@ public final class LauncherSettingsActivity extends UiActivity {
         navLock = true;
         Toast.makeText(this, R.string.files_copying, Toast.LENGTH_SHORT).show();
         new Thread(() -> {
+            java.util.Set<String> old = WallpaperImport.ownNames(getApplicationContext());
             String name = WallpaperImport.copy(getApplicationContext(), picture);
             runOnUiThread(() -> {
                 navLock = false;
@@ -1723,6 +1742,10 @@ public final class LauncherSettingsActivity extends UiActivity {
                     Toast.makeText(this, R.string.files_copy_failed, Toast.LENGTH_LONG).show();
                     return;
                 }
+                // The new own wallpaper replaced the old one: the slideshow forgets the old one.
+                old.remove(name);
+                java.util.Set<String> kept = new java.util.HashSet<>(slideshowSet());
+                if (kept.removeAll(old)) choices.edit().putStringSet(SLIDESHOW_SET_KEY, kept).apply();
                 if (wallpaperMulti) {
                     java.util.Set<String> set = new java.util.HashSet<>(slideshowSet());
                     set.add(name);

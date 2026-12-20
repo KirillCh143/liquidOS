@@ -58,6 +58,12 @@ final class AppUpdater {
     private static final String LAST_CHECK_KEY = "update_last_check";
     private static final String SNOOZED_CODE_KEY = "update_snoozed_code";
     private static final String SNOOZED_AT_KEY = "update_snoozed_at";
+    /** The newest versionCode the last good check found on GitHub (0: none newer); the red dots follow it. */
+    private static final String AVAILABLE_KEY = "update_available_code";
+    /** The rest of that release, so "Install update" in Settings can install it without asking GitHub again. */
+    private static final String AVAILABLE_NAME_KEY = "update_available_name";
+    private static final String AVAILABLE_URLS_KEY = "update_available_urls";
+    private static final String AVAILABLE_LOG_KEY = "update_available_changelog";
 
     static final class Release {
         final String versionName;
@@ -85,6 +91,39 @@ final class AppUpdater {
 
     private AppUpdater() {}
 
+    /** A newer version was found and is not installed yet: Home's clock pill, the quick panel's Home screen tile
+     *  and About in Launcher settings carry a red dot (UpdateBadge). */
+    static boolean hasUpdate(Context context) {
+        return prefs(context).getInt(AVAILABLE_KEY, 0) > currentVersionCode(context);
+    }
+
+    private static void remember(Context context, Release found) {
+        SharedPreferences.Editor e = prefs(context).edit();
+        if (found == null) {
+            e.putInt(AVAILABLE_KEY, 0).remove(AVAILABLE_NAME_KEY).remove(AVAILABLE_URLS_KEY).remove(AVAILABLE_LOG_KEY);
+        } else {
+            e.putInt(AVAILABLE_KEY, found.versionCode).putString(AVAILABLE_NAME_KEY, found.versionName)
+                    .putString(AVAILABLE_URLS_KEY, android.text.TextUtils.join("\n", found.urls))
+                    .putString(AVAILABLE_LOG_KEY, android.text.TextUtils.join("\n", found.changelog));
+        }
+        e.apply();
+    }
+
+    /** Settings' "Install update": the release the last check found, straight to the download and the installer;
+     *  without one on record, a check as before. */
+    static void installAvailable(Activity activity, Runnable done) {
+        SharedPreferences p = prefs(activity);
+        String urls = p.getString(AVAILABLE_URLS_KEY, "");
+        if (!hasUpdate(activity) || urls.isEmpty()) {
+            checkNow(activity, done);
+            return;
+        }
+        String log = p.getString(AVAILABLE_LOG_KEY, "");
+        install(activity, new Release(p.getString(AVAILABLE_NAME_KEY, ""), p.getInt(AVAILABLE_KEY, 0),
+                log.isEmpty() ? new ArrayList<>() : new ArrayList<>(java.util.Arrays.asList(log.split("\n"))),
+                new ArrayList<>(java.util.Arrays.asList(urls.split("\n")))));
+    }
+
     static boolean autoCheck(Context context) {
         return prefs(context).getBoolean(AUTO_KEY, true);
     }
@@ -95,13 +134,14 @@ final class AppUpdater {
 
     /** Home's quiet check: only with the automatic check on, not more often than INTERVAL_MS, and a found version
      *  is offered only if it was not put off with "Later" in the last day. Nothing is said when there is nothing. */
-    static void checkFromHome(Activity home) {
+    static void checkFromHome(Activity home, Runnable changed) {
         SharedPreferences p = prefs(home);
         long now = System.currentTimeMillis();
         if (!autoCheck(home) || busy || now - p.getLong(LAST_CHECK_KEY, 0) < INTERVAL_MS) return;
         check(home, (release, error) -> {
             if (error) return;   // try again on a later resume, after INTERVAL_MS
             p.edit().putLong(LAST_CHECK_KEY, System.currentTimeMillis()).apply();
+            if (changed != null) changed.run();
             if (release == null || home.isFinishing() || home.isDestroyed() || !home.hasWindowFocus()) return;
             if (p.getInt(SNOOZED_CODE_KEY, 0) == release.versionCode
                     && System.currentTimeMillis() - p.getLong(SNOOZED_AT_KEY, 0) < SNOOZE_MS) return;
@@ -114,7 +154,7 @@ final class AppUpdater {
         if (busy) return;
         Toast.makeText(activity, R.string.update_checking, Toast.LENGTH_SHORT).show();
         check(activity, (release, error) -> {
-            if (done != null) done.run();
+            if (done != null) done.run();   // after the found version is recorded, so a red dot can follow it
             if (activity.isFinishing() || activity.isDestroyed()) return;
             if (error) {
                 Toast.makeText(activity, R.string.update_check_failed, Toast.LENGTH_LONG).show();
@@ -222,6 +262,7 @@ final class AppUpdater {
             final boolean failed = error;
             MAIN.post(() -> {
                 busy = false;
+                if (!failed) remember(app, found);
                 listener.onResult(found, failed);
             });
         }, "AppUpdateCheck").start();
