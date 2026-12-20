@@ -165,7 +165,14 @@ final class RecentAppsOverlay {
     // ---- build ----
 
     private static FrameLayout build(Context c, int screenW) {
-        FrameLayout layer = new FrameLayout(c);
+        FrameLayout layer = new FrameLayout(c) {
+            // The 220 ms fade-in of this whole window would otherwise draw it into a full-screen offscreen buffer
+            // first; fading each child separately costs nothing extra (perf plan #12).
+            @Override
+            public boolean hasOverlappingRendering() {
+                return false;
+            }
+        };
         layer.setClipChildren(false);
         layer.setClipToPadding(false);
         // The same backdrop as the all-apps screen (AppLibraryActivity): Home's wallpaper, blurred (36dp, API 31+),
@@ -346,7 +353,7 @@ final class RecentAppsOverlay {
         });
         art.setClipToOutline(true);
         art.setElevation(dp(14));
-        art.setImageBitmap(render(item, 640, 360));
+        art.setImageBitmap(render(item, cardW, cardH));   // the size it is shown at, not 640x360 scaled down
         box.addView(art, new LinearLayout.LayoutParams(cardW, cardH));
 
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
@@ -555,6 +562,8 @@ final class RecentAppsOverlay {
     private static Bitmap wallpaper(Context c, int screenW) {
         String path = c.getSharedPreferences("wallpaper_rotation", Context.MODE_PRIVATE).getString("path", null);
         if (path == null) return null;
+        Bitmap homes = WallpaperPlayer.shared(path);   // Home's own bitmap, already decoded and uploaded
+        if (homes != null) return homes;
         try {
             DisplayMetrics dm = c.getResources().getDisplayMetrics();
             BitmapFactory.Options options = new BitmapFactory.Options();

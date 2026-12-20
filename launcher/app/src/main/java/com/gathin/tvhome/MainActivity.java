@@ -1308,16 +1308,17 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
         super.onTrimMemory(level);
         // RUNNING_LOW and CRITICAL also arrive while Home is visible when an accessibility service keeps the
         // process in the foreground; never blank the screen the owner is looking at.
-        if (!MemoryTrimPolicy.shouldRelease(level, started)) return;
-        adapter.clear();
-        // Detach the adapter too: with Home stopped no layout pass runs, so the tile views (and the bitmaps
-        // they hold) would stay attached until Home comes back. setAdapter(null) recycles them now.
-        grid.setAdapter(null);
-        grid.getRecycledViewPool().clear();
-        heroArtCache.clear();
-        heroArtKey = null;
-        wallpaperPlayer.releaseForMemoryPressure();
-        tileRefresh.invalidate();
+        if (MemoryTrimPolicy.shouldReleaseTiles(level, started)) {
+            adapter.clear();
+            // Detach the adapter too: with Home stopped no layout pass runs, so the tile views (and the bitmaps
+            // they hold) would stay attached until Home comes back. setAdapter(null) recycles them now.
+            grid.setAdapter(null);
+            grid.getRecycledViewPool().clear();
+            heroArtCache.clear();
+            heroArtKey = null;
+            tileRefresh.invalidate();
+        }
+        if (MemoryTrimPolicy.shouldRelease(level, started)) wallpaperPlayer.releaseForMemoryPressure();
     }
 
     @Override
@@ -1739,7 +1740,8 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
         intent.putExtra(AppLibraryActivity.EXTRA_DOCK_Y, loc[1]);
         if (fromColumn >= 0) intent.putExtra(AppLibraryActivity.EXTRA_FROM_COLUMN, fromColumn);
         startActivityForResult(intent, LIBRARY_REQUEST);
-        overridePendingTransition(0, 0);
+        // A short window fade, not a bare swap: Home stays under the new window until it is opaque.
+        overridePendingTransition(R.anim.library_in, R.anim.library_hold);
     }
 
     @Override

@@ -261,6 +261,11 @@ final class WallpaperPlayer {
      *  match it exactly as the dock moves (scroll, a focused tile's overshoot, column/row changes). */
     void setDockMask(float left, float top, float right, float bottom, float radius) {
         if (blurImage == null) return;
+        // DockDecoration reports on every draw of the grid, i.e. every frame of a scroll or a focus spring. Most
+        // of those reports repeat the same rect; re-aiming the shader and rebuilding the full-screen RenderEffect
+        // for them made a weak GPU re-run the blur each frame for nothing (docs/perf-optimization-plan.md, #5).
+        if (radius == dockMaskRadius && dockMaskRect.left == left && dockMaskRect.top == top
+                && dockMaskRect.right == right && dockMaskRect.bottom == bottom) return;
         dockMaskRect.set(left, top, right, bottom);
         dockMaskRadius = radius;
         if (baked) bake(blurImage, dockMaskRect, radius, dockEdgeDp, dockShiftDp, true);
@@ -269,7 +274,6 @@ final class WallpaperPlayer {
             refreshLiquidEffect(blurImage, dockLiquidShader);
         }
         blurImage.invalidateOutline();
-        blurImage.invalidate();
     }
 
     private void bakeAll() {
@@ -317,6 +321,8 @@ final class WallpaperPlayer {
      *  blur layer behind Inputs, Wi-Fi, Settings and the rest. */
     void setButtonsMask(float left, float top, float right, float bottom, float radius) {
         if (buttonsBlurImage == null) return;
+        if (radius == buttonsMaskRadius && buttonsMaskRect.left == left && buttonsMaskRect.top == top
+                && buttonsMaskRect.right == right && buttonsMaskRect.bottom == bottom) return;   // as setDockMask
         buttonsMaskRect.set(left, top, right, bottom);
         buttonsMaskRadius = radius;
         if (baked) bake(buttonsBlurImage, buttonsMaskRect, radius, buttonsEdgeDp, buttonsShiftDp, false);
@@ -325,7 +331,6 @@ final class WallpaperPlayer {
             refreshLiquidEffect(buttonsBlurImage, buttonsLiquidShader);
         }
         buttonsBlurImage.invalidateOutline();
-        buttonsBlurImage.invalidate();
     }
 
     /** Local patch: LiquidGlassShader.SOURCE's uniforms, re-targeted to a layer's current rect — the edge
@@ -375,6 +380,7 @@ final class WallpaperPlayer {
                 // The picture covers the whole screen: the root's plain colour under it is overdraw.
                 root.setBackground(null);
                 displayed = first.getName();
+                share(bitmap, first.getAbsolutePath());
                 preferences.edit().putString("path", first.getAbsolutePath()).apply();   // for RecentAppsOverlay's backdrop
                 showCaption(false);
                 if (!displayed.equals(previous)) {
@@ -415,7 +421,25 @@ final class WallpaperPlayer {
         // let Android reclaim its native buffer after rendering releases it instead of recycling it mid-frame.
         current = null;
         displayed = "";
+        share(null, "");
         root.setBackgroundColor(backgroundColor);
+    }
+
+    // Home's decoded wallpaper, handed to the screens that open over it (the all-apps library, the recent-apps
+    // switcher) instead of each decoding the same file again on its own main thread (perf plan #10, #11). Main
+    // thread only; a picture that was replaced or released is dropped here before Home recycles it.
+    private static Bitmap sharedBitmap;
+    private static String sharedPath = "";
+
+    private static void share(Bitmap bitmap, String path) {
+        sharedBitmap = bitmap;
+        sharedPath = path;
+    }
+
+    /** Home's bitmap of this wallpaper file, or null when Home does not hold it (then decode the file). */
+    static Bitmap shared(String path) {
+        Bitmap bitmap = sharedBitmap;
+        return bitmap != null && !bitmap.isRecycled() && sharedPath.equals(path) ? bitmap : null;
     }
 
     /** The pictures the rotation picks from now: wallpaper_moods' group for the time of day, or the whole collection. */
@@ -465,6 +489,7 @@ final class WallpaperPlayer {
                 }
                 show(bitmap);
                 displayed = next.getName();
+                share(bitmap, next.getAbsolutePath());
                 preferences.edit().putString("path", next.getAbsolutePath()).apply();
                 showCaption(true);
                 if (!displayed.equals(previous) || changed == 0) {

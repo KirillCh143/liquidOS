@@ -71,8 +71,9 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         final String label;
         final ComponentName component;
         final String pkg;
-        final Drawable banner;
-        final Drawable icon;
+        /** Loaded by reload() once the dock's truncation has decided which tiles are shown at all. */
+        Drawable banner;
+        Drawable icon;
         /** Text under the tile when it is focused in the grid: the label, plus the caption for a card. */
         final String name;
         /** Ambient glow colour; 0 until sampled from the banner, or the card's accent from the start. */
@@ -275,6 +276,7 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         Map<String, String> customNames = LibraryNames.load(ctx);
         Set<String> hiddenLib = lockToDock ? Collections.emptySet() : LibraryApps.loadHidden(ctx);
         List<Entry> fresh = new ArrayList<>();
+        Map<Entry, ResolveInfo> source = new java.util.IdentityHashMap<>();
         // Some system apps declare two leanback entry points under one name (Sony's Timers & Clock on the
         // BRAVIA VU31), which would show as two identical tiles: keep the first per package and label.
         Set<String> seen = new HashSet<>();
@@ -307,20 +309,13 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
                     customNames.containsKey(pkg) ? customNames.get(pkg)
                             : appLabels.containsKey(pkg) ? appLabels.get(pkg) : String.valueOf(ri.loadLabel(pm)), pkg);
             if (!seen.add(pkg + '\n' + label)) continue;
-            Drawable banner = null;
-            // uniform_tiles draws the icon, so an app's banner is never loaded. A module card keeps its banner.
-            if (!(uniformTiles && card == null)) {
-                banner = bundledBanner(appBanners.get(pkg));
-                if (banner == null) banner = loadBanner(pm, ri);
-            }
-            // The icon is only drawn (and sampled for the glow) when there is no banner, so a tile with a
-            // banner skips loading and decoding it.
-            Drawable icon = banner == null ? ri.loadIcon(pm) : null;
-            if (card != null) {
-                fresh.add(new Entry(Entry.CARD, label, component, banner, icon, card.caption, card.accent));
-            } else {
-                fresh.add(new Entry(label, component, banner, icon));
-            }
+            // Banners and icons are loaded below, after the sort and the dock's truncation: of 40-60 installed
+            // apps Home shows 5-7, and each used to be decoded first (docs/perf-optimization-plan.md, #2).
+            Entry entry = card != null
+                    ? new Entry(Entry.CARD, label, component, null, null, card.caption, card.accent)
+                    : new Entry(label, component, null, null);
+            fresh.add(entry);
+            source.put(entry, ri);
         }
         Collections.sort(fresh, (a, b) -> {
             // The owner's own order first; tiles it does not know (new installs) follow by the rule below.
@@ -345,6 +340,17 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         // be cut off by.
         candidateCount = fresh.size();
         if (lockToDock && fresh.size() > dockSize) fresh.subList(dockSize, fresh.size()).clear();
+        for (Entry entry : fresh) {
+            ResolveInfo ri = source.get(entry);
+            // uniform_tiles draws the icon, so an app's banner is never loaded. A module card keeps its banner.
+            if (!(uniformTiles && entry.kind != Entry.CARD)) {
+                entry.banner = bundledBanner(appBanners.get(entry.pkg));
+                if (entry.banner == null) entry.banner = loadBanner(pm, ri);
+            }
+            // The icon is only drawn (and sampled for the glow) when there is no banner, so a tile with a
+            // banner skips loading and decoding it.
+            if (entry.banner == null) entry.icon = ri.loadIcon(pm);
+        }
         // Retain the optional Default-home tile until dependent tile-ordering work is merged.
         if (showHomeSettings
                 && pm.resolveActivity(new Intent(Settings.ACTION_HOME_SETTINGS), 0) != null) {
@@ -1161,7 +1167,7 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
                             .setDuration(focused ? 260 : 180)
                             .setInterpolator(focused && !overshoot ? new DecelerateInterpolator(1.5f)
                                     : new OvershootInterpolator(focused ? 1.6f : 0f))
-                            .withLayer().start();
+                            .start();   // no withLayer(): two hardware layers per key press cost more than they save (perf plan #7)
                     name.animate().alpha(focused ? 1f : restNameAlpha)
                             .translationY(focused ? density * 4f : -density * 6f)
                             .setDuration(220).start();

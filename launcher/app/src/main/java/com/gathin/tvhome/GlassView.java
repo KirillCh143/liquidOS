@@ -38,10 +38,8 @@ public class GlassView extends View {
         rim.setStrokeWidth(1.5f * density);
         rim.setColor(0xCCFFFFFF);
         glow.setStyle(Paint.Style.STROKE);
-        // Cache the slab as a texture. The spring only changes translation, so the GPU can
-        // move it without replaying clipPath and the glow on every frame. That path is
-        // software-rendered on the MT5895 and is what makes the highlight crawl.
-        setLayerType(LAYER_TYPE_HARDWARE, null);
+        // No hardware layer: onDraw below paints nothing now, so a cached texture of the slab would only be an
+        // empty full-size buffer that the springs move on every key press (docs/perf-optimization-plan.md, #8).
     }
 
     /** Tints the rim and the outer glow; 0 restores the plain white glass. */
@@ -89,5 +87,11 @@ public class GlassView extends View {
      */
     @Override
     protected void onDraw(Canvas canvas) {
+    }
+
+    /** Nothing is drawn, so a fade of this view's alpha needs no offscreen buffer to composite. */
+    @Override
+    public boolean hasOverlappingRendering() {
+        return false;
     }
 }

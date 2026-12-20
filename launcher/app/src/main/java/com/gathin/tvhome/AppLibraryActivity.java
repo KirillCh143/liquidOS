@@ -174,6 +174,12 @@ public class AppLibraryActivity extends UiActivity implements AppAdapter.TileLis
             int[] rootLoc = new int[2];
             root.getLocationInWindow(rootLoc);
             float dx = gridLoc[0] - rootLoc[0], dy = (gridLoc[1] - rootLoc[1]) - grid.getTranslationY();
+            // DockDecoration reports after every draw, and the entrance's fade of the tiles below the dock draws
+            // the grid every frame: the same rect again must not rebuild the full-screen RenderEffect each time,
+            // which could leave a frame without it (a flash as the library opens) and re-ran the blur on a weak
+            // GPU (docs/perf-optimization-plan.md, #5).
+            if (radius == dockGlassRadius && dockGlassRect.left == left + dx && dockGlassRect.top == top + dy
+                    && dockGlassRect.right == right + dx && dockGlassRect.bottom == bottom + dy) return;
             dockGlassRect.set(left + dx, top + dy, right + dx, bottom + dy);
             dockGlassRadius = radius;
             refreshDockGlass();
@@ -478,7 +484,8 @@ public class AppLibraryActivity extends UiActivity implements AppAdapter.TileLis
     private void loadWallpaper() {
         String path = getIntent().getStringExtra(EXTRA_WALLPAPER);
         if (path == null) return;
-        Bitmap bitmap = decodeForScreen(this, new File(path));
+        Bitmap bitmap = WallpaperPlayer.shared(path);   // Home's own, already on the GPU: no second decode here
+        if (bitmap == null) bitmap = decodeForScreen(this, new File(path));
         if (bitmap == null) return;
         wallpaperSharp.setImageBitmap(bitmap);
         wallpaperBitmap = bitmap;

@@ -5,6 +5,7 @@ import android.accessibilityservice.AccessibilityServiceInfo;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Looper;
 import android.text.TextUtils;
 import android.view.KeyEvent;
@@ -12,6 +13,7 @@ import android.view.accessibility.AccessibilityEvent;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * recent_apps: the Recent Apps switcher behind a held Back button, for HomeKeyService and InputKeyService.
@@ -40,6 +42,21 @@ final class RecentApps {
     };
 
     private static String lastRecorded = "";
+
+    /** Window changes come in bursts while apps switch, on the same main thread that filters every remote key in
+     *  other apps. The two PackageManager calls and the preferences read and write therefore run on this thread
+     *  (docs/perf-optimization-plan.md, #13), and a package already asked about is not asked again. */
+    private static Handler worker;
+    private static final ConcurrentHashMap<String, Boolean> launchableCache = new ConcurrentHashMap<>();
+
+    private static synchronized Handler worker() {
+        if (worker == null) {
+            HandlerThread thread = new HandlerThread("RecentApps");
+            thread.start();
+            worker = new Handler(thread.getLooper());
+        }
+        return worker;
+    }
 
     private RecentApps(AccessibilityService service) {
         this.service = service;
@@ -94,19 +111,31 @@ final class RecentApps {
     static void record(Context ctx, String pkg) {
         if (pkg.isEmpty() || pkg.equals(lastRecorded) || pkg.equals(ctx.getPackageName())
                 || pkg.equals("com.android.systemui") || pkg.contains(".inputmethod")) return;
-        if (!launchable(ctx, pkg)) return;
-        lastRecorded = pkg;
-        List<String> order = read(ctx);
-        order.remove(pkg);
-        order.add(0, pkg);
-        while (order.size() > MAX) order.remove(order.size() - 1);
-        write(ctx, order);
+        lastRecorded = pkg;   // main thread only: the cheap duplicate filter above stays before the hop
+        final Context app = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
+        worker().post(() -> {
+            Boolean ok = launchableCache.get(pkg);
+            if (ok == null) {
+                ok = launchable(app, pkg);
+                launchableCache.put(pkg, ok);
+            }
+            if (!ok) return;
+            synchronized (RecentApps.class) {
+                List<String> order = read(app);
+                order.remove(pkg);
+                order.add(0, pkg);
+                while (order.size() > MAX) order.remove(order.size() - 1);
+                write(app, order);
+            }
+        });
     }
 
     static void remove(Context ctx, String pkg) {
-        List<String> order = read(ctx);
-        order.remove(pkg);
-        write(ctx, order);
+        synchronized (RecentApps.class) {
+            List<String> order = read(ctx);
+            order.remove(pkg);
+            write(ctx, order);
+        }
         if (pkg.equals(lastRecorded)) lastRecorded = "";
     }
 
