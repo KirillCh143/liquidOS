@@ -5,6 +5,8 @@ import android.graphics.SurfaceTexture;
 import android.media.MediaPlayer;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
+import android.util.Log;
 import android.view.Surface;
 import android.view.TextureView;
 import android.widget.TextView;
@@ -23,6 +25,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Local patch, not upstream: the launcher's one network feature. Streams Apple TV's aerial videos the way Lampa's
@@ -34,15 +38,27 @@ import java.util.List;
  */
 final class AerialPlayer implements TextureView.SurfaceTextureListener {
 
+    private static final String TAG = "AerialPlayer";
     private static final String LIST_URL = "https://raw.githubusercontent.com/OrangeJedi/Aerial/master/videos.json";
     private static final String CACHE_NAME = "aerial_videos.json";
     /** Give up after this many videos in a row that would not play (no network, a dead link). */
     private static final int MAX_FAILURES = 6;
+    /** Abort a stalled prepareAsync() and try the next video rather than leaving a black screen. */
+    private static final long PREPARE_TIMEOUT_MS = 12_000L;
+    /** Fallback fade-in if a device decoder never emits MEDIA_INFO_VIDEO_RENDERING_START. */
+    private static final long RENDER_START_FALLBACK_MS = 400L;
+
+    /** Single-threaded worker so MediaPlayer.release() never blocks UI and never races the next Surface connect. */
+    private static final ExecutorService RELEASE_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "AerialRelease");
+        t.setDaemon(true);
+        return t;
+    });
 
     private final Context context;
     private final TextureView texture;
     private final TextView label;
-    /** Called on the main thread when no video list could be had at all (no cache and no network). */
+    /** Called on the main thread when no video can be played at all (no list or repeated playback failures). */
     private final Runnable onUnavailable;
 
     private static final class Video {
@@ -56,21 +72,40 @@ final class AerialPlayer implements TextureView.SurfaceTextureListener {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final List<Video> videos = new ArrayList<>();
     private SurfaceTexture surfaceTexture;
+    private Surface surface;
+    private AerialDataSource dataSource;
     private MediaPlayer player;
     private boolean running;
-    private int index, failures;
+    private boolean revealed;
+    private int index, failures, playGen;
+
+    private final Runnable prepareWatchdog = () -> {
+        if (!running || player == null) return;
+        Log.w(TAG, "Prepare timed out after " + PREPARE_TIMEOUT_MS + " ms, trying next video");
+        failures++;
+        playNext();
+    };
+
+    private final Runnable revealFallback = this::revealVideo;
 
     AerialPlayer(Context context, TextureView texture, TextView label, Runnable onUnavailable) {
         this.context = context;
         this.texture = texture;
         this.label = label;
         this.onUnavailable = onUnavailable;
+        if (texture.isAvailable()) {
+            surfaceTexture = texture.getSurfaceTexture();
+        }
         texture.setSurfaceTextureListener(this);
     }
 
     void start() {
         running = true;
         failures = 0;
+        final int startGen = ++playGen;
+        if (surfaceTexture == null && texture.isAvailable()) {
+            surfaceTexture = texture.getSurfaceTexture();
+        }
         final File cache = new File(context.getFilesDir(), CACHE_NAME);
         new Thread(() -> {
             List<Video> list = parse(read(cache));
@@ -84,7 +119,7 @@ final class AerialPlayer implements TextureView.SurfaceTextureListener {
             }
             final List<Video> ready = list;
             main.post(() -> {
-                if (!running) return;
+                if (!running || startGen != playGen) return;
                 if (ready.isEmpty()) {
                     if (onUnavailable != null) onUnavailable.run();
                     return;
@@ -105,26 +140,61 @@ final class AerialPlayer implements TextureView.SurfaceTextureListener {
 
     void stop() {
         running = false;
-        releasePlayer();
+        playGen++;
+        releasePlayer(null);
     }
 
     private void playNext() {
-        if (!running || videos.isEmpty() || surfaceTexture == null || failures >= MAX_FAILURES) return;
-        releasePlayer();
+        if (!running || videos.isEmpty() || surfaceTexture == null) return;
+        if (failures >= MAX_FAILURES) {
+            Log.w(TAG, "Giving up after " + failures + " failed videos");
+            running = false;
+            playGen++;
+            label.setText("");
+            releasePlayer(null);
+            if (onUnavailable != null) onUnavailable.run();
+            return;
+        }
+        final int gen = ++playGen;
+        releasePlayer(() -> startVideo(gen));
+    }
+
+    private void startVideo(int gen) {
+        if (!running || gen != playGen || videos.isEmpty() || surfaceTexture == null) return;
         Video video = videos.get(index++ % videos.size());
-        label.setText(video.label);
+        final long startedAt = SystemClock.elapsedRealtime();
+        revealed = false;
+        texture.animate().cancel();
         texture.setAlpha(0f);
+
         MediaPlayer mp = new MediaPlayer();
+        Surface surf = new Surface(surfaceTexture);
+        AerialDataSource ds = new AerialDataSource(context, video.url);
         player = mp;
+        surface = surf;
+        dataSource = ds;
         try {
-            mp.setSurface(new Surface(surfaceTexture));
+            mp.setSurface(surf);
             mp.setVolume(0f, 0f);
-            mp.setDataSource(video.url);
+            mp.setDataSource(ds);
             mp.setOnPreparedListener(p -> {
                 if (p != player) return;
+                main.removeCallbacks(prepareWatchdog);
                 failures = 0;
+                label.setText(video.label);
+                Log.i(TAG, "Prepared " + video.label + " in "
+                        + (SystemClock.elapsedRealtime() - startedAt) + " ms");
                 p.start();
-                texture.animate().alpha(1f).setDuration(900).start();
+                main.postDelayed(revealFallback, RENDER_START_FALLBACK_MS);
+            });
+            mp.setOnInfoListener((p, what, extra) -> {
+                if (p != player) return false;
+                if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
+                    Log.i(TAG, "First frame of " + video.label + " in "
+                            + (SystemClock.elapsedRealtime() - startedAt) + " ms");
+                    revealVideo();
+                }
+                return false;
             });
             mp.setOnCompletionListener(p -> {
                 if (p != player) return;
@@ -132,28 +202,71 @@ final class AerialPlayer implements TextureView.SurfaceTextureListener {
             });
             mp.setOnErrorListener((p, what, extra) -> {
                 if (p != player) return true;
-                android.util.Log.w("AerialPlayer", "Cannot play " + video.url + " (" + what + ", " + extra + ")");
+                main.removeCallbacks(prepareWatchdog);
+                main.removeCallbacks(revealFallback);
+                Log.w(TAG, "Cannot play " + video.url + " (" + what + ", " + extra + ")");
                 failures++;
                 main.post(this::playNext);
                 return true;
             });
+            main.postDelayed(prepareWatchdog, PREPARE_TIMEOUT_MS);
             mp.prepareAsync();
         } catch (Exception e) {
+            Log.w(TAG, "Failed to start " + video.url + ": " + e.getMessage());
             failures++;
             main.post(this::playNext);
         }
     }
 
-    private void releasePlayer() {
+    private void revealVideo() {
+        main.removeCallbacks(revealFallback);
+        if (revealed || !running || player == null) return;
+        revealed = true;
+        texture.animate().alpha(1f).setDuration(700).start();
+    }
+
+    /**
+     * Aborts any in-flight HTTP I/O immediately and releases MediaPlayer + Surface off the main thread.
+     * When {@code onDone} is non-null it is posted back to the main thread after release finishes, so the
+     * next MediaPlayer never connects to the SurfaceTexture's BufferQueue before the old one disconnects.
+     */
+    private void releasePlayer(Runnable onDone) {
+        main.removeCallbacks(prepareWatchdog);
+        main.removeCallbacks(revealFallback);
         texture.animate().cancel();
-        MediaPlayer mp = player;
+
+        final MediaPlayer mp = player;
+        final Surface surf = surface;
+        final AerialDataSource ds = dataSource;
         player = null;
-        if (mp != null) {
-            try {
-                mp.release();
-            } catch (RuntimeException ignored) {
-            }
+        surface = null;
+        dataSource = null;
+
+        if (mp == null && surf == null && ds == null) {
+            if (onDone != null) onDone.run();
+            return;
         }
+        RELEASE_EXECUTOR.execute(() -> {
+            if (ds != null) {
+                try {
+                    ds.close();
+                } catch (RuntimeException ignored) {
+                }
+            }
+            if (mp != null) {
+                try {
+                    mp.release();
+                } catch (RuntimeException ignored) {
+                }
+            }
+            if (surf != null) {
+                try {
+                    surf.release();
+                } catch (RuntimeException ignored) {
+                }
+            }
+            if (onDone != null) main.post(onDone);
+        });
     }
 
     // ---- the video list --------------------------------------------------------------------------
@@ -239,8 +352,9 @@ final class AerialPlayer implements TextureView.SurfaceTextureListener {
 
     @Override
     public boolean onSurfaceTextureDestroyed(SurfaceTexture st) {
-        releasePlayer();
         surfaceTexture = null;
+        playGen++;
+        releasePlayer(null);
         return true;
     }
 

@@ -127,8 +127,8 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
     /** Idle time on Home before ClockActivity; 0 is off (config.xml, home_idle_clock_minutes). */
     private long idleClockMs;
     /** Idle Home starts the chosen screensaver (Launcher settings, "Screensaver type": the clock or the live wallpapers),
-     *  after the "Sleep timer" minutes. */
-    private final Runnable showIdleClock = () -> startActivity(new Intent(this, AerialActivity.class));
+     *  after the "Sleep timer" minutes. Guarded so a trailing event after leaving Home can never fire over another app. */
+    private final Runnable showIdleClock = this::launchIdleScreensaver;
     private String liveTvAction;
     private String liveTvInputId;
     /** The same opt-in menu is available from either hold-OK or the remote's Menu key. */
@@ -262,6 +262,8 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
     private boolean stopped;
     /** Between onStart and onStop: Home is (at least partly) on screen. */
     private boolean started;
+    /** Between onResume and onPause: Home is the foreground activity. */
+    private boolean resumed;
     /** Rebuild the tiles on the way back to Home only when apps changed meanwhile (TileRefresh). */
     private final TileRefresh tileRefresh = new TileRefresh();
     /** PackageManager's change counter at the last rebuild, to catch a package broadcast that never arrived. */
@@ -995,6 +997,7 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
             recreate();
             return;
         }
+        resumed = true;
         restartIdleClock();
         promptsPaused = false;
         if (grid.getAdapter() == null) grid.setAdapter(adapter);   // dropped by onTrimMemory
@@ -1210,15 +1213,23 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
         restartIdleClock();
     }
 
+    private void launchIdleScreensaver() {
+        if (!resumed || !started || !hasWindowFocus() || isFinishing() || isDestroyed()) return;
+        startActivity(new Intent(this, AerialActivity.class));
+    }
+
     private void restartIdleClock() {
-        root.removeCallbacks(showIdleClock);
-        if (idleClockMs > 0) root.postDelayed(showIdleClock, idleClockMs);
+        handler.removeCallbacks(showIdleClock);
+        if (resumed && started && hasWindowFocus() && idleClockMs > 0) {
+            handler.postDelayed(showIdleClock, idleClockMs);
+        }
     }
 
     @Override
     protected void onPause() {
         super.onPause();
-        root.removeCallbacks(showIdleClock);
+        resumed = false;
+        handler.removeCallbacks(showIdleClock);
         endReorder();   // Home or another app while reordering keeps the order so far
         wallpaperPlayer.stop();
         stopAmbientAnimation();
@@ -1238,6 +1249,7 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
     protected void onStop() {
         super.onStop();
         started = false;
+        handler.removeCallbacks(showIdleClock);
         unregisterReceiver(timeReceiver);
         handler.removeCallbacks(clockCheck);
         stopped = true;
@@ -1275,13 +1287,17 @@ public class MainActivity extends UiActivity implements AppAdapter.TileListener 
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
+            restartIdleClock();
             showCardPrompt();
+        } else {
+            handler.removeCallbacks(showIdleClock);
         }
     }
 
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        handler.removeCallbacks(showIdleClock);
         unregisterReceiver(packageReceiver);
         wallpaperPlayer.close();
         ConnectivityManager cm = getSystemService(ConnectivityManager.class);
